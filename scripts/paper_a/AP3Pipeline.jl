@@ -205,6 +205,15 @@ function extract(pm)
             end
             assets["$table:$id"]=a
         end
+        for (id,dev) in PM.ref(pm,t,:storage)
+            FP._paper_a_dispatch_reservoir(pm.data,dev) || continue
+            spill=get(get(PM.var(pm,t),:paper_a_storage_spill,Dict()),id,nothing)
+            assets["storage:$id"]=Dict(
+                "dispatch_MW"=>base*JuMP.value(PM.var(pm,t,:sd,id)),
+                "charge_MW"=>base*JuMP.value(PM.var(pm,t,:sc,id)),
+                "energy_MWh"=>base*JuMP.value(PM.var(pm,t,:se,id)),
+                "spill_MW"=>spill===nothing ? 0.0 : base*JuMP.value(spill))
+        end
         x=pm.ext[:paper_a_online][t]
         exposure=JuMP.value.(x.p_fl)
         if x.B===nothing
@@ -544,6 +553,24 @@ function planning(raw,solution,run)
             get(br,"br_status",1)==0 && continue
             f,to=ss["branch_flows_MW"][id];balance[string(br["f_bus"])]+=f;balance[string(br["t_bus"])]+=to
             thermal=max(thermal,max(0.,abs(f)-get(br,"rate_a",Inf),abs(to)-get(br,"rate_a",Inf)))
+        end
+        for (id,dev) in get(sn,"storage",Dict())
+            FP._paper_a_dispatch_reservoir(raw,dev) || continue
+            key="storage:$id"
+            v=ss["assets"][key]
+            native=dev["paper_a_storage_unit"]
+            previous = if kt>1
+                solution["snapshots"][times[kt-1]]["assets"][key]["energy_MWh"]
+            elseif native["cyclic_state_of_charge"]
+                solution["snapshots"][last(times)]["assets"][key]["energy_MWh"]
+            else
+                native["state_of_charge_initial_MWh"]
+            end
+            expected=(1-native["standing_loss"])^dt*previous + dt*(native["inflow_MW"] -
+                v["spill_MW"] + native["efficiency_store"]*v["charge_MW"] - v["dispatch_MW"]/native["efficiency_dispatch"])
+            soc=max(soc,abs(v["energy_MWh"]-expected))
+            storage+=dw*dev["marginal_cost"]*v["dispatch_MW"]
+            balance[string(dev["storage_bus"])]+=v["charge_MW"]-v["dispatch_MW"]
         end
         for table in ("gen","storage","ne_storage"),(id,d) in get(sn,table,Dict())
             haskey(d,"source_class") || continue
