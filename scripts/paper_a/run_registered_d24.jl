@@ -68,12 +68,11 @@ function run_frozen_d24(root, gate_path, gate_sha, case_path, inputs, cost_bridg
         seconds = min(cell["seconds_limit"],86400-used)
         seconds>0 || error("Cumulative production solver budget exhausted")
         audit_dir = mktempdir(root;prefix="native_check_",cleanup=false)
-        receipt = probe_d24_native!(built,joinpath(audit_dir,"native");case_sha256=source_sha)
+        (;model,receipt) = probe_d24_native!(built,joinpath(audit_dir,"native");case_sha256=source_sha)
         receipt["native_model_sha256"]==cell["native_model_sha256"] &&
             receipt["column_map_sha256"]==cell["column_map_sha256"] &&
             receipt["backend"]==cell["backend"] && receipt["solver_version"]==cell["solver_version"] ||
             error("Fresh native model or original coordinate mapping differs")
-        model = built.pm.model
         for (setting,value) in cell["production_solver_settings"]
             JuMP.set_optimizer_attribute(model,setting,value)
             JuMP.get_optimizer_attribute(model,setting)==value ||
