@@ -1,0 +1,306 @@
+include("build_registered_d24.jl")
+include("NativeG3Solver.jl")
+include("WeekStrengthAdmission.jl")
+include("NativeStrengthReference.jl")
+import Gurobi, Mosek, MosekTools
+
+const NativeMOI = JuMP.MOI
+const G3Readback = NativeG3Solver.G3NativeReadback
+
+native_sha(path) = open(io -> bytes2hex(sha256(io)), path)
+native_json(path, payload) = open(io -> JSON.print(io, payload), path, "w")
+const NATIVE_PROBE_SOURCE_SHA = native_sha(@__FILE__)
+
+row_signature(coefficients,lo,hi) = (sort!(collect(coefficients);by=first),Float64(lo),Float64(hi))
+
+function expected_scalar_rows(model, column)
+    rows = Dict{Tuple{Vector{Pair{Int,Float64}},Float64,Float64},Int}()
+    for (F,S) in JuMP.list_of_constraint_types(model)
+        F <: JuMP.VariableRef && continue
+        S <: Union{NativeMOI.SecondOrderCone,NativeMOI.PositiveSemidefiniteConeTriangle,
+            NativeMOI.PositiveSemidefiniteConeSquare} && continue
+        for c in JuMP.all_constraints(model,F,S)
+            obj = JuMP.constraint_object(c)
+            coeffs, constant = G3Readback.coefficients(obj.func,column)
+            lo,hi = scalar_bounds(obj.set)
+            key = row_signature(coeffs,lo-constant,hi-constant)
+            rows[key] = get(rows,key,0)+1
+        end
+    end
+    return rows
+end
+
+scalar_bounds(s::NativeMOI.EqualTo) = (s.value,s.value)
+scalar_bounds(s::NativeMOI.LessThan) = (-Inf,s.upper)
+scalar_bounds(s::NativeMOI.GreaterThan) = (s.lower,Inf)
+scalar_bounds(s::NativeMOI.Interval) = (s.lower,s.upper)
+
+function consume_row!(expected, columns, values, lo, hi)
+    terms = Dict(Int(i)=>v for (i,v) in zip(columns,values) if !iszero(v))
+    key = row_signature(terms,lo,hi)
+    haskey(expected,key) || return false
+    n = expected[key]-1
+    n == 0 ? delete!(expected,key) : (expected[key] = n)
+    return true
+end
+
+function expected_domains(model)
+    domains = Dict(v=>(-Inf,Inf,'C') for v in JuMP.all_variables(model))
+    for (F,S) in JuMP.list_of_constraint_types(model)
+        F <: JuMP.VariableRef || continue
+        for constraint in JuMP.all_constraints(model,F,S)
+            object = JuMP.constraint_object(constraint)
+            v,s = object.func,object.set
+            lo,hi,type = domains[v]
+            if s isa NativeMOI.ZeroOne
+                domains[v] = (max(lo,0.),min(hi,1.),'B')
+            elseif s isa NativeMOI.Integer
+                domains[v] = (lo,hi,'I')
+            else
+                x,y = scalar_bounds(s)
+                domains[v] = (max(lo,x),min(hi,y),type)
+            end
+        end
+    end
+    return domains
+end
+
+function strength_blocks(pm)
+    return [block for (_,certificate) in sort!(collect(get(pm.ext,:paper_a_certificates,Dict()));by=first)
+        for block in (certificate.kind=="LOCAL" ? certificate.blocks : (certificate,))]
+end
+
+function psd_matrix(block)
+    object = JuMP.constraint_object(block.psd)
+    n = NativeMOI.side_dimension(object.set)
+    mat = Matrix{JuMP.AffExpr}(undef,n,n)
+    offset = 0
+    for j in 1:n, i in 1:j
+        offset += 1
+        mat[i,j] = mat[j,i] = object.func[offset]
+    end
+    return mat
+end
+
+function record_column_map(path, model, column)
+    open(path,"w") do io
+        println(io,"jump_index,native_column")
+        for v in JuMP.all_variables(model)
+            println(io,JuMP.index(v).value,',',column(v))
+        end
+    end
+end
+
+function gurobi_values(native, n)
+    obj = zeros(n)
+    variable_types = zeros(Cchar,n)
+    sense = Ref{Cint}()
+    constant = Ref{Cdouble}()
+    G3Readback.ok(Gurobi.GRBgetdblattrarray(native,"Obj",0,n,obj))
+    G3Readback.ok(Gurobi.GRBgetcharattrarray(native,"VType",0,n,variable_types))
+    G3Readback.ok(Gurobi.GRBgetintattr(native,"ModelSense",sense))
+    G3Readback.ok(Gurobi.GRBgetdblattr(native,"ObjCon",constant))
+    return (;obj,variable_types,sense=sense[],constant=constant[])
+end
+
+function gurobi_interval_slack!(expected, row, take, attributes, original, occurrences, quadratics)
+    row["sense"]=="=" || return nothing
+    columns,coefficients = row["columns_zero_based"],row["coefficients"]
+    candidate = findall(c -> !(c in original) && occurrences[c+1]==1 && !(c in quadratics),columns)
+    length(candidate)==1 || return nothing
+    j = only(candidate)
+    c = Int(columns[j])
+    lo,hi = take["lower_bounds"][c+1],take["upper_bounds"][c+1]
+    a,rhs = coefficients[j],row["rhs"]
+    -Gurobi.GRB_INFINITY < lo < hi < Gurobi.GRB_INFINITY && abs(a)==1 &&
+        Char(attributes.variable_types[c+1])=='C' && iszero(attributes.obj[c+1]) || return nothing
+    # a*x + c*s = rhs is projected only when the actual independently
+    # bounded, zero-cost slack appears in this equation alone.
+    exact(z) = Rational{BigInt}(z)
+    left,right = minmax(exact(rhs)-exact(a)*exact(lo),exact(rhs)-exact(a)*exact(hi))
+    lower,upper = Float64(left),Float64(right)
+    (exact(lower),exact(upper)) == (left,right) || return nothing
+    other = eachindex(columns) .!= j
+    consume_row!(expected,columns[other],coefficients[other],lower,upper) || return nothing
+    return c
+end
+
+function probe_gurobi!(out, model, blocks, opt)
+    NativeG3Solver.configure_bridges!(model,opt)
+    NativeMOI.Utilities.attach_optimizer(JuMP.backend(model))
+    native = JuMP.unsafe_backend(model)
+    mapped_columns = Dict(v=>Int(Gurobi.c_column(native,JuMP.optimizer_index(v))) for v in JuMP.all_variables(model))
+    column(v) = mapped_columns[v]
+    take = G3Readback.gurobi_data(native)
+    n = length(take["lower_bounds"])
+    attributes = gurobi_values(native,n)
+    rows = expected_scalar_rows(model,column)
+    expected_count = sum(values(rows);init=0)
+    domains = expected_domains(model)
+    original = Set(column(v) for v in keys(domains))
+    length(original)==length(domains) || error("Non-injective Gurobi original column map")
+    occurrences = zeros(Int,n)
+    for row in take["linear_rows"], c in row["columns_zero_based"]
+        occurrences[c+1] += 1
+    end
+    quadratic_columns = Set(c for row in take["quadratic_rows"] for key in
+        ("linear_columns_zero_based","quadratic_i_zero_based","quadratic_j_zero_based") for c in row[key])
+    interval_slacks = Int[]
+    extra_rows = 0
+    unmatched = Any[]
+    for row in take["linear_rows"]
+        rhs,sense = row["rhs"],row["sense"]
+        lo = sense=="<" ? -Inf : rhs
+        hi = sense==">" ? Inf : rhs
+        consume_row!(rows,row["columns_zero_based"],row["coefficients"],lo,hi) && continue
+        slack = gurobi_interval_slack!(rows,row,take,attributes,original,occurrences,quadratic_columns)
+        if isnothing(slack)
+            extra_rows += 1
+            length(unmatched)<24 && push!(unmatched,row)
+        else
+            push!(interval_slacks,slack)
+        end
+    end
+    if !isempty(rows)
+        record_column_map(joinpath(out,"native_columns.csv"),model,column)
+        diagnostics = [
+            Dict("terms"=>terms,"lower"=>isfinite(lo) ? lo : nothing,
+                "upper"=>isfinite(hi) ? hi : nothing,"multiplicity"=>mult)
+            for ((terms,lo,hi),mult) in Iterators.take(rows,24)
+        ]
+        native_json(joinpath(out,"scalar_row_mismatch.json"),Dict(
+            "native_extra_rows"=>extra_rows,"expected_count"=>expected_count,
+            "missing_original_count"=>sum(values(rows);init=0),"sample_missing_original"=>diagnostics,
+            "sample_extra_native"=>unmatched,"optimized"=>false))
+        error("Actual Gurobi scalar rows differ. See scalar_row_mismatch.json")
+    end
+    objective,constant = G3Readback.coefficients(JuMP.objective_function(model),column)
+    attributes.sense == 1 && attributes.constant == constant || error("Actual Gurobi objective sense/constant differ")
+    for (v,(lo,hi,type)) in domains
+        k = column(v)+1
+        lo = isfinite(lo) ? lo : -Gurobi.GRB_INFINITY
+        hi = isfinite(hi) ? hi : Gurobi.GRB_INFINITY
+        take["lower_bounds"][k]==lo && take["upper_bounds"][k]==hi &&
+            Char(attributes.variable_types[k])==type || error("Actual Gurobi original domain differs at column $k")
+    end
+    all(get(objective,i-1,0.)==c for (i,c) in enumerate(attributes.obj)) ||
+        error("Actual Gurobi objective coefficients differ")
+    cone_count = sum(length(c.cones) for c in blocks;init=0)
+    extra_rows == 3cone_count && n == length(domains)+length(interval_slacks)+3cone_count &&
+        length(take["quadratic_rows"]) == cone_count || error("Unaccounted Gurobi bridge rows or columns")
+    for i in 0:n-1
+        G3Readback.ok(Gurobi.GRBsetstrattrelement(native,"VarName",i,"V$i"))
+    end
+    for i in 0:length(take["linear_rows"])-1
+        G3Readback.ok(Gurobi.GRBsetstrattrelement(native,"ConstrName",i,"R$i"))
+    end
+    G3Readback.ok(Gurobi.GRBupdatemodel(native))
+    record_column_map(joinpath(out,"native_columns.csv"),model,column)
+    cone_report = isempty(blocks) ? nothing :
+        NativeG3Solver.native_certificate_readback!(out,model,Dict(enumerate(blocks)))
+    path = joinpath(out,isempty(blocks) ? "native.mps" : "g3_actual_native.mps")
+    isempty(blocks) && G3Readback.ok(Gurobi.GRBwrite(native,path))
+    reopened = Ref{Ptr{Gurobi.GRBmodel}}()
+    G3Readback.ok(Gurobi.GRBreadmodel(Gurobi.GRBgetenv(native),path,reopened))
+    try
+        take == G3Readback.gurobi_data(reopened[]) &&
+            attributes == gurobi_values(reopened[],n) || error("Reopened Gurobi model differs from attached model")
+    finally
+        Gurobi.GRBfreemodel(reopened[])
+    end
+    return Dict("mapped_scalar_rows"=>expected_count,"mapped_original_variables"=>length(domains),
+        "native_interval_slacks_exact"=>length(interval_slacks),
+        "native_cones"=>cone_count,"native_file"=>basename(path),"native_model_sha256"=>native_sha(path),
+        "g3_readback"=>cone_report,"objective"=>WeekStrengthAdmission.native_cost(model,native),
+        "reopened_binary64_equal"=>true)
+end
+
+function mosek_bounds(task, index, getter)
+    kind,lo,hi = getter(task,index)
+    lower = kind in (Mosek.MSK_BK_LO,Mosek.MSK_BK_RA,Mosek.MSK_BK_FX) ? lo : -Inf
+    upper = kind in (Mosek.MSK_BK_UP,Mosek.MSK_BK_RA,Mosek.MSK_BK_FX) ? hi : Inf
+    return lower,upper
+end
+
+function probe_mosek!(out, model, blocks)
+    NativeStrengthReference.configure_g0!(model)
+    matrices = Dict(i=>psd_matrix(c) for (i,c) in enumerate(blocks))
+    report = NativeStrengthReference.export_g0!(out,model,matrices)
+    native = JuMP.unsafe_backend(model)
+    mapped_columns = Dict(v=>Int(MosekTools.column(native,JuMP.optimizer_index(v)).value) for v in JuMP.all_variables(model))
+    column(v) = mapped_columns[v]
+    task = Mosek.maketask()
+    Mosek.readdata(task,joinpath(out,"native.task.gz"))
+    rows = expected_scalar_rows(model,column)
+    expected_count = sum(values(rows);init=0)
+    _,bar_rows,_,_,_,_ = Mosek.getbarablocktriplet(task)
+    bar_rows = Set(bar_rows)
+    for row in 1:Mosek.getnumcon(task)
+        row in bar_rows && continue
+        _,cols,vals = Mosek.getarow(task,row)
+        lo,hi = mosek_bounds(task,row,Mosek.getconbound)
+        consume_row!(rows,cols,vals,lo,hi) || error("Extra original MOSEK scalar row $row")
+    end
+    isempty(rows) || error("Actual MOSEK scalar rows differ")
+    domains = expected_domains(model)
+    Mosek.getnumvar(task)==length(domains) && Mosek.getnumacc(task)==0 ||
+        error("Unaccounted MOSEK scalar columns or conic domains")
+    objective,constant = G3Readback.coefficients(JuMP.objective_function(model),column)
+    Mosek.getobjsense(task)==Mosek.MSK_OBJECTIVE_SENSE_MINIMIZE &&
+        Mosek.getcfix(task)==constant || error("Actual MOSEK objective sense/constant differ")
+    for (v,(lo,hi,type)) in domains
+        k = column(v)
+        type=='C' && Mosek.getvartype(task,k)==Mosek.MSK_VAR_TYPE_CONT &&
+            mosek_bounds(task,k,Mosek.getvarbound)==(lo,hi) &&
+            Mosek.getcj(task,k)==get(objective,k,0.) || error("Actual MOSEK column differs at $k")
+    end
+    record_column_map(joinpath(out,"native_columns.csv"),model,column)
+    return merge(report,Dict("mapped_scalar_rows"=>expected_count,
+        "mapped_original_variables"=>length(domains),"native_file"=>"native.task.gz",
+        "native_model_sha256"=>report["native_task_sha256"],
+        "objective"=>WeekStrengthAdmission.native_cost(model,native),
+        "psd_verification_status"=>"INDEPENDENT_TRIANGLE_CHECK_REQUIRED"))
+end
+
+function probe_d24_native!(built, output; case_sha256, optimizer=nothing)
+    parent = realpath(dirname(abspath(output)))
+    Sys.iswindows() && startswith(uppercase(replace(parent,'\\'=>'/')),"E:/") ||
+        error("Resolved output parent must be on E:")
+    diskstat(parent).available >= 1_000_000_000 || error("Insufficient E: disk space for native evidence")
+    out = joinpath(parent,basename(output))
+    mkdir(out)
+    model = built.pm.model
+    blocks = strength_blocks(built.pm)
+    conic = built.target in ("G0","LOCAL")
+    backend = conic && !built.integer ? :mosek : :gurobi
+    opt = isnothing(optimizer) ? NativeG3Solver.optimizer(;backend) : optimizer
+    NativeG3Solver.is_native(opt) && NativeG3Solver.backend_name(opt)==(backend==:mosek ? "MOSEK" : "Gurobi") ||
+        error("Native probe optimizer does not support this registered route")
+    start = time_ns()
+    JuMP.set_optimizer(model,opt)
+    report = backend == :gurobi ? probe_gurobi!(out,model,conic ? blocks : [],opt) :
+        probe_mosek!(out,model,blocks)
+    native = JuMP.unsafe_backend(model)
+    meta = Dict("optimization_performed"=>false,"backend"=>string(backend),
+        "status"=>backend==:mosek ? "SCALAR_NATIVE_PASS_PSD_INDEPENDENT_CHECK_PENDING" : "SCOPED_NATIVE_TRANSMISSION_PASS",
+        "source_case_sha256"=>case_sha256,"profile_sha256"=>built.profile,"target"=>built.target,
+        "model_formulation"=>built.model_formulation,"alpha"=>built.alpha,"integer"=>built.integer,
+        "source_hashes"=>built.source_hashes,"native_settings"=>NativeG3Solver.recorded_options(opt),
+        "julia_version"=>string(VERSION),
+        "solver_version"=>backend==:gurobi ? string(Gurobi._GUROBI_VERSION) : string(Mosek.getversion()),
+        "native_domains"=>WeekStrengthAdmission.inventory(native;continuous=backend==:mosek),
+        "column_map_sha256"=>native_sha(joinpath(out,"native_columns.csv")),
+        "probe_source_sha256"=>NATIVE_PROBE_SOURCE_SHA,
+        "elapsed_s"=>(time_ns()-start)/1e9)
+    receipt = merge(meta,report)
+    native_json(joinpath(out,"native_probe_receipt.json"),receipt)
+    return (;model,receipt)
+end
+
+if abspath(PROGRAM_FILE) == @__FILE__
+    length(ARGS)==8 || error("Usage: probe_registered_d24_native.jl CASE CASE_SHA NATIVE_CSV_DIR COST_BRIDGE TARGET ALPHA continuous|integer OUTPUT")
+    case_path,case_sha,inputs,cost_bridge,target,threshold,domain,output = ARGS
+    domain in ("continuous","integer") || error("Unknown decision domain")
+    built = build_prepared_d24(case_path,case_sha,inputs,cost_bridge,target,parse(Int,threshold),domain=="integer")
+    println(JSON.json(probe_d24_native!(built,output;case_sha256=case_sha).receipt))
+end
