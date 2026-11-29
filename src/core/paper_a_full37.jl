@@ -49,6 +49,33 @@ function _paper_a_kw08(data)
             for (i,t) in enumerate(temporal)) || throw(ArgumentError("invalid KW8 chronology or weights"))
     return true
 end
+
+const _PAPER_A_D24_PARENT_SHA = "c03dfc3cd78d68e0aeb8fb6875a3875e71db5d2c2efd8d680ba1904f95a79cfe"
+const _PAPER_A_D24_PARENT_PROFILE = "13a242fc5f3e2f8f651d6d0dec2ec8d5cb8fb41e8c543b2daf03beb7879c26c2"
+
+"""Recognize only the registered nominal D24 chronology on the pinned KW08 parent."""
+function _paper_a_registered_d24(data)
+    d = get(data,"paper_a_registered_d24",nothing)
+    d === nothing && return false
+    spec = _paper_a_full37(data)
+    spec isa AbstractDict && d isa AbstractDict &&
+        get(d,"schema",nothing) == "paper_a_registered_d24_chronology_v1" &&
+        get(d,"review_commit",nothing) == "08246d200da195f04e0bf07805f7296d54fbf426" &&
+        get(d,"parent_case_sha256",nothing) == _PAPER_A_D24_PARENT_SHA &&
+        get(d,"parent_profile_sha256",nothing) == _PAPER_A_D24_PARENT_PROFILE &&
+        get(d,"calendar_day",nothing) == "2013-02-23" &&
+        get(d,"parent_network_rows",nothing) == collect(121:144) &&
+        get(d,"source_first",nothing) == 1273 && get(d,"source_last",nothing) == 1296 &&
+        get(d,"hours",nothing) == length(data["nw"]) == length(data["paper_a_temporal"]) == 24 &&
+        get(d,"annual_operation_factor",nothing) == 365 &&
+        get(d,"annual_investment_factor",nothing) == 1 &&
+        get(d,"registered_wind_pv_quota_pct",nothing) == 70 &&
+        all(replace(t["snapshot_id"],' '=>'T') == string(Dates.DateTime(2013,2,23) + Dates.Hour(i-1)) &&
+            t["delta_t_h"] == t["dispatch_weight"] == t["event_weight"] == 1
+            for (i,t) in enumerate(data["paper_a_temporal"])) ||
+        throw(ArgumentError("invalid registered D24 parent, chronology or weights"))
+    return true
+end
 _paper_a_full37_mode(dev)=get(get(dev,"paper_a_full37_online",Dict()),"mode",nothing)
 _paper_a_full37_minimum(dev)=dev["paper_a_full37_online"]["strength_minimum_pu"]
 
@@ -68,11 +95,14 @@ function _paper_a_gfm_proxy(data)
     proxy=get(spec,"technical_gfm_source_proxy",nothing)
     proxy===nothing && return nothing
     week=get(spec,"technical_week",Dict())
+    day24 = _paper_a_registered_d24(data)
+    source_variant = day24 && get(data["paper_a_registered_d24"],"scenario",nothing)=="gfm_x_025"
+    x_device = source_variant ? 0.25 : 0.15
     get(week,"kind",nothing)=="technical_independent_week_2013_v1" &&
-        get(week,"hours",nothing)==168 && length(get(data,"nw",Dict()))==168 &&
+        get(week,"hours",nothing)==168 && (length(get(data,"nw",Dict()))==168 || _paper_a_registered_d24(data)) &&
         data["baseMVA"]==100 && get(proxy,"model",nothing)==_PAPER_A_GFM_PROXY_ID &&
         get(proxy,"scope",nothing)=="frozen_E_planning_proxy" &&
-        get(proxy,"x_device_pu",nothing)==0.15 && get(proxy,"r_device_pu",nothing)==0.0015 &&
+        get(proxy,"x_device_pu",nothing)==x_device && get(proxy,"r_device_pu",nothing)==0.0015 &&
         get(proxy,"S_block_MVA",nothing)==25 && get(proxy,"synchronous_xdpp",nothing)==0.25 &&
         _paper_a_sha256_string(get(proxy,"parent_AP1_sha256",nothing)) &&
         get(proxy,"owner_decision",nothing)=="2026-11-17: bilde beide modelle gleich ähnlich aus" ||
@@ -80,9 +110,9 @@ function _paper_a_gfm_proxy(data)
     return proxy
 end
 
-function _paper_a_validate_gfm_proxy_device(dev)
+function _paper_a_validate_gfm_proxy_device(dev; x_device=0.15)
     get(dev,"source_equivalent_type",nothing)=="voltage_behind_series_impedance_frozen_E" &&
-        dev["x_src"]==0.15 && dev["r_src"]==0.0015 &&
+        dev["x_src"]==x_device && dev["r_src"]==0.0015 &&
         dev["S_block_MVA"]==dev["native_source_MVA"]==25 &&
         dev["native_parameter_base"]=="block_MVA" && dev["S_base_MVA"]==100 &&
         dev["mu_str"]==1 && dev["mu_fl"]==0 &&
@@ -227,18 +257,22 @@ function _paper_a_validate_full37(data,binding)
     owner!==nothing && owner["phs_mode"]=="MAIN" && _paper_a_carrier_uc(data) ||
         throw(ArgumentError("Full37 requires the main PHS and carrier UC scenario"))
     v=get(spec,"variant",nothing)
-    week168=_paper_a_kw08(data)
+    day24=_paper_a_registered_d24(data)
+    week168=!day24 && _paper_a_kw08(data)
     v isa AbstractDict && get(v,"battery_mode",nothing) in ("GFL_ONLY","GFM_ONLY","MIXED") &&
         (get(v,"formulation",nothing) in ("G0","G1","G2","G3") ||
+         (day24 && v["formulation"] in ("BASE","LOCAL")) ||
          (week168 && v["formulation"] in ("M1","M2") && _paper_a_sha256_string(get(spec,"strength_register_sha256",nothing)))) &&
-        PaperARegional.number(v,"alpha") in (0.5,1,2) &&
+        PaperARegional.number(v,"alpha") in (day24 ? (1,2,3) : (0.5,1,2)) &&
+        (!day24 || (v["hours"]==24 && v["battery_mode"]=="MIXED" &&
+            v["bess_duration_h"]==4 && v["bess_gfm_premium"]==0.2)) &&
         all(get(v,k,nothing)==owner[k] for k in ("bess_duration_h","bess_gfm_premium","dc_construction_mode")) &&
         (v["battery_mode"]!="GFL_ONLY" || iszero(v["bess_gfm_premium"])) &&
-        (week168 || get(v,"hours",nothing)==8760) && get(spec,"variant_sha256",nothing)==_paper_a_full37_variant_digest(v) ||
+        (day24 || week168 || get(v,"hours",nothing)==8760) && get(spec,"variant_sha256",nothing)==_paper_a_full37_variant_digest(v) ||
         throw(ArgumentError("Full37 variant identity or owner scenario mismatch"))
     synthetic || (data["paper_a_extension"]["dataset_kind"]=="full37_frozen_study" &&
-        (week168 ? length(snapshots)==168 : length(snapshots)==8760) && data["baseMVA"]==100) ||
-        throw(ArgumentError("Full37 requires 8760 snapshots on the 100 MVA case base"))
+        length(snapshots)==(day24 ? 24 : week168 ? 168 : 8760) && data["baseMVA"]==100) ||
+        throw(ArgumentError("Full37 chronology and 100 MVA case base differ"))
     if !synthetic || v["formulation"]=="G2" || haskey(spec,"g2_r")
         _paper_a_validate_full37_g2(spec,data["paper_a_network"]["retained_physical_buses"],synthetic)
     end
@@ -246,6 +280,10 @@ function _paper_a_validate_full37(data,binding)
     if !synthetic
         _paper_a_full37_origin(binding,source_proxy) ||
             _paper_a_origin_unverified("Full37 requires a pinned AP1 JSON and producer manifest")
+        if day24
+            binding.run_identity=="ap2:sha256:" * _PAPER_A_D24_PARENT_SHA ||
+                _paper_a_origin_unverified("registered D24 requires the authenticated KW08 parent")
+        end
         net=data["paper_a_network"]
         isempty(net["eliminated_physical_buses"]) && isempty(net["fixed_shunts"]) &&
             isempty(net["fixed_sources_in_network"]) && isempty(get(net,"fixed_strength_by_region_pu",Dict())) &&
@@ -316,7 +354,8 @@ function _paper_a_validate_full37(data,binding)
             end
             mode=selective ? "SELECTIVE_SYN" : phs ? "PHS_SYN" :
                 gfm ? (source_proxy===nothing ? "GFM_ZERO_STRENGTH" : "GFM_FROZEN_E_PROXY") : nothing
-            gfm && source_proxy!==nothing && _paper_a_validate_gfm_proxy_device(dev)
+            gfm && source_proxy!==nothing && _paper_a_validate_gfm_proxy_device(dev;
+                x_device=source_proxy["x_device_pu"])
             if (selective && carrier=="hydro") || phs
                 table=="storage" && get(dev,"paper_a_storage_unit",nothing) isa AbstractDict ||
                     throw(ArgumentError("Full37 hydro and PHS require native storage physics"))
@@ -407,7 +446,9 @@ function _paper_a_validate_full37_template(pm,template)
     f=template.gscr_formulation
     id=f isa ExactPSDGSCR ? "G0" : f isa GershgorinGSCR ? "G1" :
         f isa FixedScalingGSCR ? "G2" : f isa ExactEdgeSOCGSCR ? "G3" :
-        f isa InverseBoundGSCR ? "M1" : f isa InteractionGSCR ? "M2" : nothing
+        f isa InverseBoundGSCR ? "M1" : f isa InteractionGSCR ? "M2" :
+        _paper_a_registered_d24(pm.data) && f isa LocalRankOneGSCR ? "LOCAL" :
+        _paper_a_registered_d24(pm.data) && f isa NoGSCR ? "BASE" : nothing
     id==spec["variant"]["formulation"] || throw(ArgumentError("Full37 template formulation mismatch"))
     if id=="G2"
         f.r==get(spec,"g2_r",nothing) && f.provenance==get(spec,"g2_r_sha256",nothing) ||

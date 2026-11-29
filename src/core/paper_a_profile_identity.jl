@@ -18,6 +18,7 @@ const _PAPER_A_PROFILE_FIELDS = (
 const _PAPER_A_PROFILE_ROOT_FIELDS = (
     _PAPER_A_PROFILE_FIELDS...,"snapshot_ids","snapshot_weights","snapshot_elapsed_hours",
     "paper_a_network","paper_a_extension","multinetwork","investment_period_fraction","paper_a_segment_identity",
+    "paper_a_registered_d24",
 )
 const _PAPER_A_FULL37_PROFILE_FIELDS = (_PAPER_A_PROFILE_FIELDS...,"g_min","ndgen")
 

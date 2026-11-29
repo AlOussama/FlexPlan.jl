@@ -37,6 +37,11 @@ end
 struct ExactPSDGSCR <: AbstractPaperAFormulation end
 struct ExactEdgeSOCGSCR <: AbstractPaperAFormulation end
 
+"""Impose one rank-one LOCAL condition per bus, using an exact cone route."""
+struct LocalRankOneGSCR{T<:Union{ExactPSDGSCR,ExactEdgeSOCGSCR}} <: AbstractPaperAFormulation
+    route::T
+end
+
 struct FixedScalingGSCR <: AbstractPaperAFormulation
     r::Vector{Float64}
     provenance::String
@@ -159,7 +164,15 @@ function add_paper_a_constraints!(model,B,p,M,f::AbstractPaperAFormulation;alpha
                 throw(ArgumentError("row certificate requires fixed symmetric Z offdiagonals"))
         end
     end
-    if f isa ExactPSDGSCR
+    if f isa LocalRankOneGSCR
+        isfinite(alpha) && alpha >= 0 || throw(ArgumentError("fixed nonnegative LOCAL alpha required"))
+        blocks = map(1:n) do bus
+            local_matrix = [JuMP.AffExpr(0.) + B[i,j] for i in 1:n, j in 1:n]
+            local_matrix[bus,bus] -= alpha * p[bus]
+            add_paper_a_constraints!(model,B,p,local_matrix,f.route;alpha)
+        end
+        return (kind="LOCAL",blocks=blocks)
+    elseif f isa ExactPSDGSCR
         affine=[JuMP.AffExpr(0.)+M[i,j] for i in 1:n,j in 1:n]
         all(JuMP.isequal_canonical(affine[i,j],affine[j,i]) for i in 1:n for j in i+1:n) ||
             throw(ArgumentError("G0 requires a symmetric affine matrix"))

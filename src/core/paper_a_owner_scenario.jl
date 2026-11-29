@@ -337,12 +337,13 @@ function _paper_a_validate_owner_case(data,binding)
     segment===nothing || carrier_mode || throw(ArgumentError("Daily segments require owner carrier UC"))
     dt=PaperARegional.number(first(temporal),"delta_t_h";positive=true)
     synthetic=_paper_a_synthetic_case(data)
-    if segment===nothing && haskey(owner,"source_snapshot_count")
+    day24=_paper_a_registered_d24(data)
+    if segment===nothing && !day24 && haskey(owner,"source_snapshot_count")
         length(temporal)==_paper_a_owner_count(owner,"source_snapshot_count") ||
             throw(ArgumentError("Owner scenario chronology was cropped"))
     end
     if !synthetic
-        if segment===nothing && !_paper_a_kw08(data)
+        if segment===nothing && !day24 && !_paper_a_kw08(data)
             length(temporal)==8760 && dt==1 &&
                 tryparse(Dates.DateTime,replace(first(temporal)["snapshot_id"],' '=>'T'))==Dates.DateTime(2013,1,1) ||
                 throw(ArgumentError("Owner scenario requires the full hourly 2013 chronology"))
