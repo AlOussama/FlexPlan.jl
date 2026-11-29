@@ -186,22 +186,22 @@ function solve!(pm,optimizer;objective_scale=nothing)
     end
     return result
 end
-function extract(pm)
+function extract(pm; evaluate=JuMP.value)
     snaps=Dict{String,Any}()
     for t in sort(collect(keys(pm.ext[:paper_a_online])))
         assets=Dict{String,Any}();base=PM.ref(pm,t,:paper_a_regional).S_base_MVA
         for (table,id) in keys(PM.ref(pm,t,:paper_a_coefficients))
             key=(table,id);vv=PM.var(pm,t);d=PM.ref(pm,t,table,id)
-            event(sym)=haskey(vv,sym) && key in (vv[sym] isa AbstractDict ? keys(vv[sym]) : axes(vv[sym],1)) ? JuMP.value(vv[sym][key]) : 0.
-            a=Dict{String,Any}("installed"=>JuMP.value(PM.var(pm,t,:n_block,key)),"online"=>JuMP.value(PM.var(pm,t,:na_block,key)),"startup"=>event(:su_block),"shutdown"=>event(:sd_block),"dispatch_MW"=>base*JuMP.value(PM.var(pm,t,table==:gen ? :pg : table==:storage ? :sd : :sd_ne,id)))
+            event(sym)=haskey(vv,sym) && key in (vv[sym] isa AbstractDict ? keys(vv[sym]) : axes(vv[sym],1)) ? evaluate(vv[sym][key]) : 0.
+            a=Dict{String,Any}("installed"=>evaluate(PM.var(pm,t,:n_block,key)),"online"=>evaluate(PM.var(pm,t,:na_block,key)),"startup"=>event(:su_block),"shutdown"=>event(:sd_block),"dispatch_MW"=>base*evaluate(PM.var(pm,t,table==:gen ? :pg : table==:storage ? :sd : :sd_ne,id)))
             for (field,symbol,factor) in (("strength_blocks",:paper_a_strength_blocks,1.0),
                     ("pump_blocks",:paper_a_pump_blocks,1.0),("credited_dispatch_MW",:paper_a_credited_power,base))
                 family=get(vv,symbol,nothing)
-                family===nothing || !haskey(family,key) || (a[field]=factor*JuMP.value(family[key]))
+                family===nothing || !haskey(family,key) || (a[field]=factor*evaluate(family[key]))
             end
             if table!=:gen
-                a["charge_MW"]=base*JuMP.value(PM.var(pm,t,table==:storage ? :sc : :sc_ne,id))
-                a["energy_MWh"]=base*JuMP.value(PM.var(pm,t,table==:storage ? :se : :se_ne,id))
+                a["charge_MW"]=base*evaluate(PM.var(pm,t,table==:storage ? :sc : :sc_ne,id))
+                a["energy_MWh"]=base*evaluate(PM.var(pm,t,table==:storage ? :se : :se_ne,id))
             end
             assets["$table:$id"]=a
         end
@@ -209,39 +209,39 @@ function extract(pm)
             FP._paper_a_dispatch_reservoir(pm.data,dev) || continue
             spill=get(get(PM.var(pm,t),:paper_a_storage_spill,Dict()),id,nothing)
             assets["storage:$id"]=Dict(
-                "dispatch_MW"=>base*JuMP.value(PM.var(pm,t,:sd,id)),
-                "charge_MW"=>base*JuMP.value(PM.var(pm,t,:sc,id)),
-                "energy_MWh"=>base*JuMP.value(PM.var(pm,t,:se,id)),
-                "spill_MW"=>spill===nothing ? 0.0 : base*JuMP.value(spill))
+                "dispatch_MW"=>base*evaluate(PM.var(pm,t,:sd,id)),
+                "charge_MW"=>base*evaluate(PM.var(pm,t,:sc,id)),
+                "energy_MWh"=>base*evaluate(PM.var(pm,t,:se,id)),
+                "spill_MW"=>spill===nothing ? 0.0 : base*evaluate(spill))
         end
         x=pm.ext[:paper_a_online][t]
-        exposure=JuMP.value.(x.p_fl)
+        exposure=evaluate.(x.p_fl)
         if x.B===nothing
-            B=PM.ref(pm,t,:paper_a_regional).B0+Diagonal(JuMP.value.(x.b_src))
+            B=PM.ref(pm,t,:paper_a_regional).B0+Diagonal(evaluate.(x.b_src))
             M=B-PM.ref(pm,t,:g_min)*Diagonal(exposure)
         else
-            B=JuMP.value.(x.B)
-            M=JuMP.value.(x.M)
+            B=evaluate.(x.B)
+            M=evaluate.(x.M)
         end
         affine=Dict("B"=>D.rows(B),"M"=>D.rows(M),"p"=>exposure)
         flows=Dict{String,Any}()
         for (i,br) in PM.ref(pm,t,:branch)
-            flows[string(i)]=[base*JuMP.value(PM.var(pm,t,:p,(i,br["f_bus"],br["t_bus"]))),base*JuMP.value(PM.var(pm,t,:p,(i,br["t_bus"],br["f_bus"])))]
+            flows[string(i)]=[base*evaluate(PM.var(pm,t,:p,(i,br["f_bus"],br["t_bus"]))),base*evaluate(PM.var(pm,t,:p,(i,br["t_bus"],br["f_bus"])))]
         end
         sn=Dict{String,Any}("assets"=>assets,"affine"=>affine,"branch_flows_MW"=>flows)
         cert=get(get(pm.ext,:paper_a_certificates,Dict()),t,nothing)
         if cert!==nothing && cert.kind=="G3"
-            sn["witness"]=Dict("edges"=>[[i,j] for (i,j) in cert.edges],"q"=>[[JuMP.value(cert.q[k,1]),JuMP.value(cert.q[k,2])] for k in eachindex(cert.edges)])
+            sn["witness"]=Dict("edges"=>[[i,j] for (i,j) in cert.edges],"q"=>[[evaluate(cert.q[k,1]),evaluate(cert.q[k,2])] for k in eachindex(cert.edges)])
         end
         dual=Dict{String,Any}("status"=>"not_available_integer_or_no_dual_solution","dual_cone_violation"=>nothing,"complementarity_residual"=>nothing)
-        if cert!==nothing && JuMP.has_duals(pm.model) && cert.kind in ("G0","G3")
+        if evaluate===JuMP.value && cert!==nothing && JuMP.has_duals(pm.model) && cert.kind in ("G0","G3")
             if cert.kind=="G0"
-                Z=JuMP.dual(cert.psd);MM=JuMP.value.(x.M)
+                Z=JuMP.dual(cert.psd);MM=evaluate.(x.M)
                 dual=Dict("status"=>"valid","dual_cone_violation"=>max(0.,-eigmin(Symmetric(Z))),"complementarity_residual"=>abs(sum(MM.*Z)))
             else
                 violation=0.;complement=0.
                 for (k,(i,j)) in enumerate(cert.edges)
-                    z=JuMP.dual(cert.cones[k]);v=JuMP.value.(JuMP.constraint_object(cert.cones[k]).func)
+                    z=JuMP.dual(cert.cones[k]);v=evaluate.(JuMP.constraint_object(cert.cones[k]).func)
                     set=JuMP.constraint_object(cert.cones[k]).set
                     cone_violation=set isa JuMP.MOI.SecondOrderCone ? max(-z[1],sum(abs2,z[2:end])-z[1]^2) : max(-z[1],-z[2],z[3]^2-2z[1]*z[2])
                     violation=max(violation,cone_violation);complement=max(complement,abs(dot(v,z)))
@@ -252,7 +252,7 @@ function extract(pm)
         sn["conic_dual"]=dual
         snaps[string(t)]=sn
     end
-    return Dict("snapshots"=>snaps)
+    return Dict{String,Any}("snapshots"=>snaps)
 end
 
 function capability_probe()

@@ -9,9 +9,9 @@ include("AP3Pipeline.jl")
 These are source records. Original feasibility and bound qualification belong
 to the independent reviewer. The caller supplies the admitted E: run directory.
 """
-function export_point!(directory, built, run_id)
+function export_point!(directory, built, run_id; evaluate=JuMP.value)
     model = built.pm.model
-    JuMP.has_values(model) || throw(ArgumentError("no primal values to export"))
+    evaluate!==JuMP.value || JuMP.has_values(model) || throw(ArgumentError("no primal values to export"))
     root = realpath(directory)
     startswith(uppercase(replace(root,'\\'=>'/')),"E:/") ||
         throw(ArgumentError("point records require E: storage"))
@@ -20,9 +20,9 @@ function export_point!(directory, built, run_id)
             "asset_plan.csv","operation_hour.csv","dispatch_summary.csv"))
     any(ispath,values(paths)) && throw(ArgumentError("point records already exist"))
     variables = JuMP.all_variables(model)
-    all(v -> isfinite(JuMP.value(v)),variables) || error("non-finite primal coordinate")
+    all(v -> isfinite(evaluate(v)),variables) || error("non-finite primal coordinate")
     CSV.write(paths["full_primal.csv"], [
-        (; variable_index=JuMP.index(v).value, value=JuMP.value(v),
+        (; variable_index=JuMP.index(v).value, value=evaluate(v),
           lower_bound=JuMP.has_lower_bound(v) ? JuMP.lower_bound(v) : missing,
           upper_bound=JuMP.has_upper_bound(v) ? JuMP.upper_bound(v) : missing,
           fixed_value=JuMP.is_fixed(v) ? JuMP.fix_value(v) : missing,
@@ -31,30 +31,35 @@ function export_point!(directory, built, run_id)
     pm = built.pm
     hours = sort!(collect(PM.nw_ids(pm)))
     coordinates = original_coordinates(built)
-    point = AP3Pipeline.extract(pm)
+    point = AP3Pipeline.extract(pm;evaluate)
     point["run_id"] = run_id
     point["renewable_capacity_MW"] = Dict{String,Float64}()
     for t in hours
-        point["snapshots"][string(t)]["renewable_dispatch_MW"] = Dict{String,Float64}()
+        snap = point["snapshots"][string(t)]
+        snap["renewable_dispatch_MW"] = Dict{String,Float64}()
+        snap["dcline_flows_MW"] = Dict(string(i)=>[
+            pm.data["baseMVA"] * evaluate(PM.var(pm,t,:p_dc,(i,line["f_bus"],line["t_bus"]))),
+            pm.data["baseMVA"] * evaluate(PM.var(pm,t,:p_dc,(i,line["t_bus"],line["f_bus"])))]
+            for (i,line) in PM.ref(pm,t,:dcline))
     end
     for project in built.expansion.projects
         name = project.project.name
-        point["renewable_capacity_MW"][name] = JuMP.value(project.installed)
+        point["renewable_capacity_MW"][name] = evaluate(project.installed)
         for t in hours
             point["snapshots"][string(t)]["renewable_dispatch_MW"][name] =
-                pm.data["baseMVA"] * JuMP.value(project.dispatch[t])
+                pm.data["baseMVA"] * evaluate(project.dispatch[t])
         end
     end
     CSV.write(paths["variable_coordinates.csv"],coordinates)
     open(io->JSON.print(io,point),paths["physical_point.json"],"w")
     components = built.expansion
     rows = NamedTuple[(;run_id,component="investment",raw_period_cost=missing,weight=1.0,
-        weighted_cost=missing,annual_capital=value(components.investment),
-        objective_contribution=value(components.investment),point_status="SOLVER_RETURNED_UNQUALIFIED")]
+        weighted_cost=missing,annual_capital=evaluate(components.investment),
+        objective_contribution=evaluate(components.investment),point_status="SOLVER_RETURNED_UNQUALIFIED")]
     for (component,cost) in (("generation",components.generation),("storage",components.storage),("events",components.events))
-        push!(rows,(;run_id,component,raw_period_cost=value(cost),weight=365.0,
-         weighted_cost=365 * value(cost),annual_capital=missing,
-         objective_contribution=365 * value(cost),point_status="SOLVER_RETURNED_UNQUALIFIED"))
+        push!(rows,(;run_id,component,raw_period_cost=evaluate(cost),weight=365.0,
+         weighted_cost=365 * evaluate(cost),annual_capital=missing,
+         objective_contribution=365 * evaluate(cost),point_status="SOLVER_RETURNED_UNQUALIFIED"))
     end
     CSV.write(paths["cost.csv"],rows)
     portfolio,operation = asset_tables(built,point,run_id)
@@ -110,7 +115,8 @@ function asset_tables(built, point, run_id)
                 dev["mu_str"] * dev["b_block"] * credited_blocks : missing
             dispatch = get(record,"dispatch_MW",missing)
             # Curtailment applies to available renewable generation, not storage or UC headroom.
-            curtailment = exposure===missing ? missing : available_power-dispatch
+            curtailment = dev["carrier"] in ("onwind","offwind-ac","offwind-dc","solar") ?
+                available_power-dispatch : missing
             push!(operations,(;run_id,timestamp,asset_id=key,bus_id,online_blocks=online,
                 connected_power,available_power,online_power=online*power_block,exposure,
                 credited_power=get(record,"credited_dispatch_MW",missing),credited_strength=credit,
@@ -126,6 +132,17 @@ function asset_tables(built, point, run_id)
                     existing_power=existing*power_block,added_power=added*power_block,total_power=installed*power_block,
                     existing_energy=existing*energy_block,added_energy=added*energy_block,total_energy=installed*energy_block,
                     point_status="SOLVER_RETURNED_UNQUALIFIED"))
+            end
+        end
+        for (table,field) in ((:branch,"branch_flows_MW"),(:dcline,"dcline_flows_MW"))
+            for (id,flow) in sort!(collect(snapshot[field]);by=first)
+                branch = PM.ref(pm,t,table,parse(Int,id))
+                push!(operations,(;run_id,timestamp,asset_id="$table:$id",
+                    bus_id=PM.ref(pm,t,:bus,branch["f_bus"])["name"],online_blocks=missing,
+                    connected_power=missing,available_power=missing,online_power=missing,exposure=missing,
+                    credited_power=missing,credited_strength=missing,dispatch_P=missing,dispatch_Q=missing,
+                    charge=missing,discharge=missing,SOC=missing,curtailment=missing,startup=missing,
+                    shutdown=missing,flow_from=flow[1],flow_to=flow[2],dt=1.0))
             end
         end
         for entry in built.expansion.projects
