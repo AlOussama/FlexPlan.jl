@@ -8,7 +8,7 @@ function main(args)
         for method in ("LOCAL","G0","G1","G2")
     ] : target=="sensitivity" ? [
         (method,1,false,scenario)
-        for (scenario,methods) in (("gfm_x_025",("G0","G2")),("incremental_nameplate",("G0","G2")),
+        for (scenario,methods) in (("gfm_x_025",("G0","G2")),
             ("gfm_premium_40",("BASE","G0","G2"))) for method in methods
     ] : [(target,1,integer,"nominal") for integer in (false,true)]
     for (method,alpha,integer,scenario) in positions

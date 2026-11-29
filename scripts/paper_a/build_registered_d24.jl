@@ -27,8 +27,9 @@ function _build_d24_variant(common, chronology, input, target, alpha, integer; s
     target in ("BASE","LOCAL","G0","G1","G2") || error("unregistered D24 target")
     alpha in (1,2,3) && (!integer || alpha==1) && (target!="BASE" || alpha==1) ||
         error("unregistered D24 threshold or domain")
+    scenario=="incremental_nameplate" && error("BLOCKED_MISSING_CONNECTION_EVIDENCE")
     scenario=="nominal" ||
-        (scenario in ("incremental_nameplate","gfm_x_025") && target in ("G0","G2") && alpha==1 && !integer) ||
+        (scenario=="gfm_x_025" && target in ("G0","G2") && alpha==1 && !integer) ||
         (scenario=="gfm_premium_40" && target in ("BASE","G0","G2") && alpha==1 && !integer) ||
         error("unregistered D24 scenario and target")
     if scenario=="gfm_premium_40"
@@ -91,8 +92,7 @@ function _build_d24_variant(common, chronology, input, target, alpha, integer; s
         jump_model=JuMP.Model(),
         setting=Dict("output"=>Dict("duals"=>true)),
         ref_extensions=[FP.ref_add_gen!,FP.ref_add_storage!,FP.ref_add_ne_storage!,FP.ref_add_uc_gscr_block!])
-    expansion = RegisteredD24Expansion.attach!(pm,input;
-        incremental_nameplate=scenario=="incremental_nameplate")
+    expansion = RegisteredD24Expansion.attach!(pm,input)
     integer || JuMP.relax_integrality(pm.model)
     return (;pm,expansion,profile,chronology=data["paper_a_registered_d24"],model_formulation,target,scenario,
         alpha=target=="BASE" ? nothing : alpha,integer,source_hashes=input.source_hashes)

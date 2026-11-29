@@ -9,7 +9,7 @@ import PowerModels as PM
 The caller must use the authenticated D24 input and the existing grouped UC,
 cyclic storage and DCP builder. This helper does not invoke an optimizer.
 """
-function attach!(pm, input; incremental_nameplate=false)
+function attach!(pm, input)
     hours = sort!(collect(PM.nw_ids(pm)))
     hours == collect(1:24) || throw(ArgumentError("registered D24 hours required"))
     pm.data["baseMVA"] == 100 || throw(ArgumentError("expected 100 MVA case"))
@@ -47,8 +47,7 @@ function attach!(pm, input; incremental_nameplate=false)
                 error("D24 native generation sign differs from incremental dispatch")
             JuMP.set_normalized_coefficient(balance,dispatch[t],-1.0)
             region = PM.ref(pm,t,:paper_a_regional).bus_to_region[project.bus]
-            exposure_coefficient = incremental_nameplate ? 1 / base : available
-            JuMP.add_to_expression!(exposure[t][region],exposure_coefficient,installed)
+            JuMP.add_to_expression!(exposure[t][region],available,installed)
             JuMP.add_to_expression!(quota,base,dispatch[t])
             JuMP.add_to_expression!(operating,project.marginal_EUR2025_per_MWh * base,dispatch[t])
         end
