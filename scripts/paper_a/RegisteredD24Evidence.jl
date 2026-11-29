@@ -16,7 +16,8 @@ function export_point!(directory, built, run_id)
     startswith(uppercase(replace(root,'\\'=>'/')),"E:/") ||
         throw(ArgumentError("point records require E: storage"))
     paths = Dict(name => joinpath(root,name)
-        for name in ("full_primal.csv","variable_coordinates.csv","physical_point.json","cost.csv"))
+        for name in ("full_primal.csv","variable_coordinates.csv","physical_point.json","cost.csv",
+            "asset_plan.csv","operation_hour.csv","dispatch_summary.csv"))
     any(ispath,values(paths)) && throw(ArgumentError("point records already exist"))
     variables = JuMP.all_variables(model)
     all(v -> isfinite(JuMP.value(v)),variables) || error("non-finite primal coordinate")
@@ -56,7 +57,95 @@ function export_point!(directory, built, run_id)
          objective_contribution=365 * value(cost),point_status="SOLVER_RETURNED_UNQUALIFIED"))
     end
     CSV.write(paths["cost.csv"],rows)
+    portfolio,operation = asset_tables(built,point,run_id)
+    CSV.write(paths["asset_plan.csv"],portfolio)
+    CSV.write(paths["operation_hour.csv"],operation)
+    CSV.write(paths["dispatch_summary.csv"],dispatch_summary(portfolio,operation,run_id))
     return paths
+end
+
+function dispatch_summary(portfolio, operation, run_id)
+    by_carrier = Dict{String,Vector{NamedTuple}}()
+    labels = Dict(plan.asset_id=>plan.carrier for plan in portfolio)
+    for row in operation
+        haskey(labels,row.asset_id) || continue
+        push!(get!(by_carrier,labels[row.asset_id],NamedTuple[]),row)
+    end
+    sum_known(values) = begin
+        finite = collect(skipmissing(values))
+        isempty(finite) ? missing : sum(finite)
+    end
+    return [(
+        ;run_id,carrier,generation=sum_known(r.dispatch_P*r.dt for r in rows),
+        curtailment=sum_known(r.curtailment*r.dt for r in rows),
+        available_energy=sum_known(r.available_power*r.dt for r in rows),
+        startup=sum_known(r.startup for r in rows),shutdown=sum_known(r.shutdown for r in rows),
+        online_hours=missing,
+        online_block_hours=sum_known(r.online_blocks*r.dt for r in rows),
+        credited_strength_integral=sum_known(r.credited_strength*r.dt for r in rows)
+    ) for (carrier,rows) in sort!(collect(by_carrier);by=first)]
+end
+
+function asset_tables(built, point, run_id)
+    pm = built.pm
+    base = pm.data["baseMVA"]
+    plans, operations = NamedTuple[],NamedTuple[]
+    for t in sort!(collect(PM.nw_ids(pm)))
+        snapshot = point["snapshots"][string(t)]
+        timestamp = pm.data["paper_a_temporal"][t]["snapshot_id"]
+        for (key,record) in sort!(collect(snapshot["assets"]);by=first)
+            table_name,raw_id = split(key,':';limit=2)
+            table,id = Symbol(table_name),parse(Int,raw_id)
+            dev = PM.ref(pm,t,table,id)
+            bus_id = PM.ref(pm,t,:bus,dev[table==:gen ? "gen_bus" : "storage_bus"])["name"]
+            power_block = get(dev,"p_block_max_MW",missing)
+            existing = get(dev,"n0",missing)
+            installed = get(record,"installed",missing)
+            online = get(record,"online",missing)
+            connected_power = installed * power_block * get(dev,"a_conn",missing)
+            available_power = connected_power * get(dev,"a_res",missing)
+            exposure = get(dev,"source_class",nothing)=="GFL" ? dev["mu_fl"] * power_block * online : missing
+            credited_blocks = get(record,"strength_blocks",online)
+            credit = get(dev,"source_class",nothing) in ("SYN","GFM") ?
+                dev["mu_str"] * dev["b_block"] * credited_blocks : missing
+            dispatch = get(record,"dispatch_MW",missing)
+            # Curtailment applies to available renewable generation, not storage or UC headroom.
+            curtailment = exposure===missing ? missing : available_power-dispatch
+            push!(operations,(;run_id,timestamp,asset_id=key,bus_id,online_blocks=online,
+                connected_power,available_power,online_power=online*power_block,exposure,
+                credited_power=get(record,"credited_dispatch_MW",missing),credited_strength=credit,
+                dispatch_P=dispatch,dispatch_Q=missing,charge=get(record,"charge_MW",missing),
+                discharge=table==:gen ? missing : dispatch,SOC=get(record,"energy_MWh",missing),
+                curtailment,startup=get(record,"startup",missing),shutdown=get(record,"shutdown",missing),
+                flow_from=missing,flow_to=missing,dt=1.0))
+            if t==1
+                energy_block = table==:gen ? missing : get(dev,"e_block",missing)*base
+                added = installed-existing
+                push!(plans,(;run_id,asset_id=key,bus_id,carrier=dev["carrier"],
+                    control_mode=get(dev,"source_class",missing),installed_blocks=installed,added_blocks=added,
+                    existing_power=existing*power_block,added_power=added*power_block,total_power=installed*power_block,
+                    existing_energy=existing*energy_block,added_energy=added*energy_block,total_energy=installed*energy_block,
+                    point_status="SOLVER_RETURNED_UNQUALIFIED"))
+            end
+        end
+        for entry in built.expansion.projects
+            project = entry.project
+            added = point["renewable_capacity_MW"][project.name]
+            dispatch = snapshot["renewable_dispatch_MW"][project.name]
+            available = project.availability[t]*added
+            key = "added_renewable:" * project.name
+            push!(operations,(;run_id,timestamp,asset_id=key,bus_id=project.bus,online_blocks=missing,
+                connected_power=missing,available_power=available,online_power=missing,exposure=available,
+                credited_power=missing,credited_strength=missing,dispatch_P=dispatch,dispatch_Q=missing,
+                charge=missing,discharge=missing,SOC=missing,curtailment=available-dispatch,
+                startup=missing,shutdown=missing,flow_from=missing,flow_to=missing,dt=1.0))
+            t==1 && push!(plans,(;run_id,asset_id=key,bus_id=project.bus,carrier=project.carrier,
+                control_mode="GFL",installed_blocks=missing,added_blocks=missing,existing_power=0.0,
+                added_power=added,total_power=added,existing_energy=missing,added_energy=missing,
+                total_energy=missing,point_status="SOLVER_RETURNED_UNQUALIFIED"))
+        end
+    end
+    return plans,operations
 end
 
 function original_coordinates(built)

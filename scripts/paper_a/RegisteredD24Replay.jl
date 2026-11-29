@@ -17,14 +17,56 @@ function read_point(path, model)
     return point
 end
 
+function physical_diagonals(built, hour, regional, point)
+    pm = built.pm
+    base = pm.data["baseMVA"]
+    isempty(PM.ref(pm,hour,:paper_a_regional).eliminated) && all(iszero,regional.b_fix) ||
+        error("This reconstruction requires the qualified D24 passive source plane")
+    b = zeros(length(regional.regions))
+    p = zeros(length(regional.regions))
+    region_index = Dict(label=>i for (i,label) in enumerate(regional.regions))
+    online = PM.var(pm,hour,:na_block)
+    credited = get(PM.var(pm,hour),:paper_a_strength_blocks,Dict())
+    for (table,id) in keys(PM.ref(pm,hour,:paper_a_coefficients))
+        dev = PM.ref(pm,hour,table,id)
+        key = (table,id)
+        i = region_index[dev["region_id"]]
+        class = dev["source_class"]
+        if class=="GFL"
+            p[i] += dev["mu_fl"] * dev["p_block_max_MW"] / base * point[online[key]]
+        elseif class in ("SYN","GFM")
+            dev["fixed_strength_already_in_network"] &&
+                error("Unexpected fixed-in-network source on D24 plane")
+            device_base = dev["S_block_MVA"]
+            factor = device_base / get(dev,"native_source_MVA",device_base)
+            if haskey(dev,"native_source_kv_referred")
+                factor *= (dev["native_source_kv_referred"]/dev["source_bus_base_kv"])^2
+            end
+            x = dev["x_src"] * factor
+            r = class=="GFM" ? dev["r_src"] * factor : 0.0
+            stamp = (device_base/base) * x / (x*x+r*r)
+            b[i] += dev["mu_str"] * stamp * point[get(credited,key,online[key])]
+        end
+    end
+    for entry in built.expansion.projects
+        input = entry.project
+        i = region_index[regional.bus_to_region[input.bus]]
+        p[i] += input.availability[hour] / base * point[entry.installed]
+    end
+    return b,p
+end
+
 function spectral_replay(built, point)
     built.target in ("LOCAL","G0") || return NamedTuple[]
     evaluator(v) = point[v]
     results = NamedTuple[]
     for (t, affine) in sort!(collect(built.pm.ext[:paper_a_online]);by=first)
         regional = PM.ref(built.pm,t,:paper_a_regional)
-        b = regional.B0 + Diagonal(value.(Ref(evaluator),affine.b_src))
-        p = value.(Ref(evaluator),affine.p_fl)
+        diagonal,p = physical_diagonals(built,t,regional,point)
+        b = regional.B0 + Diagonal(diagonal)
+        b_error = maximum(abs.(diagonal .- value.(Ref(evaluator),affine.b_src)))
+        p_error = maximum(abs.(p .- value.(Ref(evaluator),affine.p_fl)))
+        diagonal_scale = max(1.,maximum(abs,diagonal),maximum(abs,p))
         blocks = if built.target=="G0"
             [b-built.alpha*Diagonal(p)]
         else
@@ -39,8 +81,8 @@ function spectral_replay(built, point)
                 error("Invalid reconstructed original spectral block")
             eig = eigvals(Symmetric(block))
             scale = max(1.,abs(first(eig)),abs(last(eig)))
-            push!(results,(;hour=t,block=index,eigmin=first(eig),scale,
-                passes=first(eig)>=-1e-8*scale))
+            push!(results,(;hour=t,block=index,eigmin=first(eig),scale,b_error,p_error,
+                passes=first(eig)>=-1e-8*scale && max(b_error,p_error)<=1e-8*diagonal_scale))
         end
     end
     return results
