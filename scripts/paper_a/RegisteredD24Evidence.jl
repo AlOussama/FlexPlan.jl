@@ -29,6 +29,39 @@ function export_point!(directory, built, run_id)
 
     pm = built.pm
     hours = sort!(collect(PM.nw_ids(pm)))
+    coordinates = original_coordinates(built)
+    point = AP3Pipeline.extract(pm)
+    point["run_id"] = run_id
+    point["renewable_capacity_MW"] = Dict{String,Float64}()
+    for t in hours
+        point["snapshots"][string(t)]["renewable_dispatch_MW"] = Dict{String,Float64}()
+    end
+    for project in built.expansion.projects
+        name = project.project.name
+        point["renewable_capacity_MW"][name] = JuMP.value(project.installed)
+        for t in hours
+            point["snapshots"][string(t)]["renewable_dispatch_MW"][name] =
+                pm.data["baseMVA"] * JuMP.value(project.dispatch[t])
+        end
+    end
+    CSV.write(paths["variable_coordinates.csv"],coordinates)
+    open(io->JSON.print(io,point),paths["physical_point.json"],"w")
+    components = built.expansion
+    rows = NamedTuple[(;run_id,component="investment",raw_period_cost=missing,weight=1.0,
+        weighted_cost=missing,annual_capital=value(components.investment),
+        objective_contribution=value(components.investment),point_status="SOLVER_RETURNED_UNQUALIFIED")]
+    for (component,cost) in (("generation",components.generation),("storage",components.storage),("events",components.events))
+        push!(rows,(;run_id,component,raw_period_cost=value(cost),weight=365.0,
+         weighted_cost=365 * value(cost),annual_capital=missing,
+         objective_contribution=365 * value(cost),point_status="SOLVER_RETURNED_UNQUALIFIED"))
+    end
+    CSV.write(paths["cost.csv"],rows)
+    return paths
+end
+
+function original_coordinates(built)
+    pm = built.pm
+    hours = sort!(collect(PM.nw_ids(pm)))
     coordinates = NamedTuple[]
     for t in hours, (sym, container) in PM.var(pm,t)
         entries = if container isa JuMP.Containers.DenseAxisArray
@@ -44,20 +77,11 @@ function export_point!(directory, built, run_id)
                 variable_index=JuMP.index(v).value))
         end
     end
-    point = AP3Pipeline.extract(pm)
-    point["run_id"] = run_id
-    point["renewable_capacity_MW"] = Dict{String,Float64}()
-    for t in hours
-        point["snapshots"][string(t)]["renewable_dispatch_MW"] = Dict{String,Float64}()
-    end
     for project in built.expansion.projects
         name = project.project.name
-        point["renewable_capacity_MW"][name] = JuMP.value(project.installed)
         push!(coordinates,(;snapshot=0,container="renewable_capacity",coordinate=name,
             variable_index=JuMP.index(project.installed).value))
         for t in hours
-            point["snapshots"][string(t)]["renewable_dispatch_MW"][name] =
-                pm.data["baseMVA"] * JuMP.value(project.dispatch[t])
             push!(coordinates,(;snapshot=t,container="renewable_dispatch",coordinate=name,
                 variable_index=JuMP.index(project.dispatch[t]).value))
         end
@@ -72,20 +96,7 @@ function export_point!(directory, built, run_id)
             end
         end
     end
-    sort!(coordinates;by=x->(x.snapshot,x.container,x.coordinate))
-    CSV.write(paths["variable_coordinates.csv"],coordinates)
-    open(io->JSON.print(io,point),paths["physical_point.json"],"w")
-    components = built.expansion
-    rows = NamedTuple[(;run_id,component="investment",raw_period_cost=missing,weight=1.0,
-        weighted_cost=missing,annual_capital=value(components.investment),
-        objective_contribution=value(components.investment),point_status="SOLVER_RETURNED_UNQUALIFIED")]
-    for (component,cost) in (("generation",components.generation),("storage",components.storage),("events",components.events))
-        push!(rows,(;run_id,component,raw_period_cost=value(cost),weight=365.0,
-         weighted_cost=365 * value(cost),annual_capital=missing,
-         objective_contribution=365 * value(cost),point_status="SOLVER_RETURNED_UNQUALIFIED"))
-    end
-    CSV.write(paths["cost.csv"],rows)
-    return paths
+    return sort!(coordinates;by=x->(x.snapshot,x.container,x.coordinate,x.variable_index))
 end
 
 end

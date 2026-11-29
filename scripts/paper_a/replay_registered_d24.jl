@@ -1,11 +1,15 @@
 include("build_registered_d24.jl")
 include("RegisteredD24Replay.jl")
+include("RegisteredD24Evidence.jl")
 import CSV
 
 function main(args)
-    length(args)==8 || error("Usage: replay_registered_d24.jl CASE CASE_SHA CSV_ROOT COST_BRIDGE POSITION_SPEC POINT POINT_SHA OUTPUT_E_DIRECTORY")
-    case_path, case_sha, inputs, bridge, spec_path, point_path, point_sha, output = args
+    length(args)==11 || error("Usage: replay_registered_d24.jl CASE CASE_SHA CSV_ROOT COST_BRIDGE POSITION_SPEC SPEC_SHA POINT POINT_SHA COORDINATES COORDINATES_SHA OUTPUT_E_DIRECTORY")
+    case_path, case_sha, inputs, bridge, spec_path, spec_sha, point_path, point_sha,
+        coords_path, coords_sha, output = args
+    bytes2hex(sha256(read(spec_path)))==spec_sha || error("Frozen replay specification digest differs")
     bytes2hex(sha256(read(point_path)))==point_sha || error("Frozen point digest differs")
+    bytes2hex(sha256(read(coords_path)))==coords_sha || error("Frozen coordinates digest differs")
     spec = JSON.parsefile(spec_path)
     built = build_prepared_d24(case_path,case_sha,inputs,bridge,
         spec["target"],spec["build_alpha"],spec["integer"];scenario=spec["scenario"])
@@ -13,6 +17,11 @@ function main(args)
         error("Original replay target differs")
     delta = hasproperty(built,:scenario_delta) ? built.scenario_delta["delta_sha256"] : nothing
     delta==spec["scenario_delta_sha256"] || error("Replay objective delta differs")
+    coordinates = [(;snapshot=row.snapshot,container=String(row.container),coordinate=String(row.coordinate),
+        variable_index=row.variable_index) for row in CSV.File(coords_path;
+        types=Dict(:snapshot=>Int,:container=>String,:coordinate=>String,:variable_index=>Int))]
+    coordinates==RegisteredD24Evidence.original_coordinates(built) ||
+        error("Rebuilt original variable mapping differs")
     point = RegisteredD24Replay.read_point(point_path,built.pm.model)
     result = RegisteredD24Replay.audit(built.pm.model,point)
     spectral = RegisteredD24Replay.spectral_replay(built,point)
@@ -29,7 +38,7 @@ function main(args)
         "status"=>result.passes && all(x->x.passes,spectral) ? "NUMERICAL_ROW_CHECK_PASSED" : "NUMERICAL_ROW_CHECK_FAILED",
         "optimizer_called"=>false,"point_sha256"=>point_sha,"case_sha256"=>case_sha,
         "profile_sha256"=>built.profile,"scenario_delta_sha256"=>delta,
-        "position_spec_sha256"=>bytes2hex(sha256(read(spec_path))),
+        "position_spec_sha256"=>spec_sha,"coordinate_map_sha256"=>coords_sha,
         "residual_sha256"=>bytes2hex(sha256(read(residual_path))),
         "spectral_residual_sha256"=>isempty(spectral) ? nothing : bytes2hex(sha256(read(spectrum_path))),
         "original_objective"=>result.objective,"rows"=>length(result.rows))

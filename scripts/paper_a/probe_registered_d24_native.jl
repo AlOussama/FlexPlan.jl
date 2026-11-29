@@ -3,6 +3,7 @@ include("NativeG3Solver.jl")
 include("WeekStrengthAdmission.jl")
 include("NativeStrengthReference.jl")
 import Gurobi, Mosek, MosekTools
+import CSV, Tar
 
 const NativeMOI = JuMP.MOI
 const G3Readback = NativeG3Solver.G3NativeReadback
@@ -10,6 +11,22 @@ const G3Readback = NativeG3Solver.G3NativeReadback
 native_sha(path) = open(io -> bytes2hex(sha256(io)), path)
 native_json(path, payload) = open(io -> JSON.print(io, payload), path, "w")
 const NATIVE_PROBE_SOURCE_SHA = native_sha(@__FILE__)
+
+"""Hash regular MOSEK task members without archive mtime or gzip packaging."""
+function native_mosek_content_sha(path)
+    files = Set{String}()
+    open(path) do compressed
+        Tar.list(CSV.CodecZlib.GzipDecompressorStream(compressed)) do member
+            member.type == :file || error("Non-regular member in solver task: $(member.path)")
+            member.path in files && error("Duplicate member in solver task: $(member.path)")
+            push!(files, member.path)
+        end
+    end
+    isempty(files) && error("No native task members")
+    return open(path) do compressed
+        Tar.tree_hash(CSV.CodecZlib.GzipDecompressorStream(compressed); algorithm="git-sha256")
+    end
+end
 
 row_signature(coefficients,lo,hi) = (sort!(collect(coefficients);by=first),Float64(lo),Float64(hi))
 
@@ -262,7 +279,7 @@ function probe_mosek!(out, model, blocks)
         "psd_verification_status"=>"INDEPENDENT_TRIANGLE_CHECK_REQUIRED"))
 end
 
-function probe_d24_native!(built, output; case_sha256, optimizer=nothing)
+function probe_d24_native!(built, output; case_sha256, optimizer=nothing, objective_divisor=1.0)
     parent = realpath(dirname(abspath(output)))
     Sys.iswindows() && startswith(uppercase(replace(parent,'\\'=>'/')),"E:/") ||
         error("Resolved output parent must be on E:")
@@ -270,6 +287,14 @@ function probe_d24_native!(built, output; case_sha256, optimizer=nothing)
     out = joinpath(parent,basename(output))
     mkdir(out)
     model = built.pm.model
+    conditioning = nothing
+    if objective_divisor != 1.0
+        conditioned,conditioning = NativeG3Solver.condition_objective(
+            JuMP.objective_function(model); divisor=objective_divisor)
+        conditioning["effective_divisor"]==objective_divisor ||
+            error("Native objective requested and effective divisors differ")
+        JuMP.set_objective_function(model,conditioned)
+    end
     blocks = strength_blocks(built.pm)
     conic = built.target in ("G0","LOCAL")
     backend = conic && !built.integer ? :mosek : :gurobi
@@ -284,6 +309,8 @@ function probe_d24_native!(built, output; case_sha256, optimizer=nothing)
     meta = Dict("optimization_performed"=>false,"backend"=>string(backend),
         "status"=>backend==:mosek ? "SCALAR_NATIVE_PASS_PSD_INDEPENDENT_CHECK_PENDING" : "SCOPED_NATIVE_TRANSMISSION_PASS",
         "source_case_sha256"=>case_sha256,"profile_sha256"=>built.profile,"target"=>built.target,
+        "scenario"=>built.scenario,"scenario_delta_sha256"=>
+            (hasproperty(built,:scenario_delta) ? built.scenario_delta["delta_sha256"] : nothing),
         "model_formulation"=>built.model_formulation,"alpha"=>built.alpha,"integer"=>built.integer,
         "source_hashes"=>built.source_hashes,"native_settings"=>NativeG3Solver.recorded_options(opt),
         "julia_version"=>string(VERSION),
@@ -293,14 +320,31 @@ function probe_d24_native!(built, output; case_sha256, optimizer=nothing)
         "probe_source_sha256"=>NATIVE_PROBE_SOURCE_SHA,
         "elapsed_s"=>(time_ns()-start)/1e9)
     receipt = merge(meta,report)
+    receipt["objective_divisor"] = Float64(objective_divisor)
+    receipt["objective_conditioning"] = conditioning
+    artifact = joinpath(out,receipt["native_file"])
+    receipt["native_model_content_sha256"] = backend==:mosek ?
+        native_mosek_content_sha(artifact) : receipt["native_model_sha256"]
+    receipt["native_model_content_hash_scheme"] = backend==:mosek ?
+        "mosek-task-tar-git-sha256-v1" : "sha256-raw-bytes-v1"
     native_json(joinpath(out,"native_probe_receipt.json"),receipt)
     return (;model,receipt)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    length(ARGS)==8 || error("Usage: probe_registered_d24_native.jl CASE CASE_SHA NATIVE_CSV_DIR COST_BRIDGE TARGET ALPHA continuous|integer OUTPUT")
-    case_path,case_sha,inputs,cost_bridge,target,threshold,domain,output = ARGS
+    length(ARGS) in (8,10) || error("Usage: probe_registered_d24_native.jl CASE CASE_SHA NATIVE_CSV_DIR COST_BRIDGE TARGET ALPHA continuous|integer OUTPUT [SCENARIO SETTINGS_JSON]")
+    case_path,case_sha,inputs,cost_bridge,target,threshold,domain,output = ARGS[1:8]
     domain in ("continuous","integer") || error("Unknown decision domain")
-    built = build_prepared_d24(case_path,case_sha,inputs,cost_bridge,target,parse(Int,threshold),domain=="integer")
-    println(JSON.json(probe_d24_native!(built,output;case_sha256=case_sha).receipt))
+    integer = domain=="integer"
+    scenario = length(ARGS)==10 ? ARGS[9] : "nominal"
+    built = build_prepared_d24(case_path,case_sha,inputs,cost_bridge,target,parse(Int,threshold),integer;scenario)
+    optimizer = nothing
+    divisor = 1.0
+    if length(ARGS)==10
+        config = JSON.parsefile(ARGS[10])
+        solver = target in ("LOCAL","G0") && !integer ? MosekTools.Optimizer : Gurobi.Optimizer
+        optimizer = JuMP.optimizer_with_attributes(solver,config["production_solver_settings"]...)
+        divisor = config["objective_divisor"]
+    end
+    println(JSON.json(probe_d24_native!(built,output;case_sha256=case_sha,optimizer,objective_divisor=divisor).receipt))
 end
