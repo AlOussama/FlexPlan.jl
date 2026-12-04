@@ -174,7 +174,7 @@ function run_series_s2(config)
             end
         end
     end
-    if all(haskey(ledger[n],"anchor") for n in ("C-LOCAL-ANCHOR","C-L-COL-ANCHOR"))
+    if all(haskey(ledger,n) && haskey(ledger[n],"anchor") for n in ("C-LOCAL-ANCHOR","C-L-COL-ANCHOR"))
         report["anchored_pair_equal"]=ledger["C-LOCAL-ANCHOR"]["anchor"]==ledger["C-L-COL-ANCHOR"]["anchor"]
     end
     native_json(joinpath(output,"S2_CASE_LEDGER.json"),report)
