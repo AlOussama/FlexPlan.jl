@@ -116,8 +116,11 @@ function run_series_s2(config)
     report=Dict{String,Any}("case_sha256"=>case_sha,"anchor_sha256"=>policy.sha256,
         "optimizer_calls"=>0,"new_solver_wall_s"=>0,"cases"=>Dict())
     ledger=report["cases"]
+    only_route = get(config,"only_route",nothing)
+    only_route in (nothing,"I-M0-ALL-PSD") || error("unrecognized changed-only S2 selection")
     for integer in (false,true)
         domain=integer ? "I" : "C"
+        only_route!==nothing && !integer && continue
         legacy = build_prepared_d24(case,case_sha,config["native_csv_dir"],config["cost_bridge"],"BASE",1,integer)
         count = JuMP.num_variables(legacy.pm.model)
         baseline = operational_signature(legacy,count)
@@ -129,6 +132,7 @@ function run_series_s2(config)
         !integer && append!(cases,[("LOCAL",policy),("L-COL",policy)])
         for (target,anchor) in cases
             name = domain * "-" * target * (anchor===nothing ? "-PSD" : "-ANCHOR")
+            only_route!==nothing && name!=only_route && continue
             println("S2_BEGIN ",name); flush(stdout)
             current=Dict{String,Any}("status"=>"BUILD_STARTED","optimized"=>false)
             ledger[name]=current

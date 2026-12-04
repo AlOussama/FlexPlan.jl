@@ -81,7 +81,8 @@ end
 function _series_count_product!(model,count,max_count,rho)
     max_count==0 && return JuMP.AffExpr(0.0)
     weights = [2^j for j in 0:(ndigits(max_count;base=2)-1)]
-    bits = JuMP.@variable(model,[eachindex(weights)],binary=true)
+    # Keep the explicit [0,1] bounds as well as native integrality in the export.
+    bits = JuMP.@variable(model,[eachindex(weights)],binary=true,lower_bound=0.0,upper_bound=1.0)
     expansion = sum(weights[j]*bits[j] for j in eachindex(weights))
     JuMP.@constraint(model,count==expansion)
     JuMP.@constraint(model,expansion<=max_count)

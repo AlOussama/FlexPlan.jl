@@ -230,8 +230,9 @@ function probe_gurobi!(out, model, blocks, opt; explicit_quadratics=false)
         k = column(v)+1
         lo = isfinite(lo) ? lo : -Gurobi.GRB_INFINITY
         hi = isfinite(hi) ? hi : Gurobi.GRB_INFINITY
-        take["lower_bounds"][k]==lo && take["upper_bounds"][k]==hi &&
-            Char(attributes.variable_types[k])==type || error("Actual Gurobi original domain differs at column $k")
+        actual = (take["lower_bounds"][k],take["upper_bounds"][k],Char(attributes.variable_types[k]))
+        actual==(lo,hi,type) || error("Native domain differs at column $k, JuMP index $(JuMP.index(v).value): " *
+            "expected $((lo,hi,type)), read $actual")
     end
     all(get(objective,i-1,0.)==c for (i,c) in enumerate(attributes.obj)) ||
         error("Actual Gurobi objective coefficients differ")
