@@ -34,6 +34,7 @@ function expected_scalar_rows(model, column)
     rows = Dict{Tuple{Vector{Pair{Int,Float64}},Float64,Float64},Int}()
     for (F,S) in JuMP.list_of_constraint_types(model)
         F <: JuMP.VariableRef && continue
+        F <: JuMP.GenericQuadExpr && continue
         S <: Union{NativeMOI.SecondOrderCone,NativeMOI.PositiveSemidefiniteConeTriangle,
             NativeMOI.PositiveSemidefiniteConeSquare} && continue
         for c in JuMP.all_constraints(model,F,S)
@@ -142,7 +143,39 @@ function gurobi_interval_slack!(expected, row, take, attributes, original, occur
     return c
 end
 
-function probe_gurobi!(out, model, blocks, opt)
+function native_quadratic_signature(linear, quadratic, lo, hi)
+    return (row_signature(linear,lo,hi),sort!(collect(quadratic);by=first))
+end
+
+function verify_explicit_quadratics(model, column, native_rows)
+    expected = Dict{Any,Int}()
+    for (F,S) in JuMP.list_of_constraint_types(model)
+        F <: JuMP.GenericQuadExpr || continue
+        for ref in JuMP.all_constraints(model,F,S)
+            object = JuMP.constraint_object(ref)
+            linear,constant = G3Readback.coefficients(object.func.aff,column)
+            quadratic = Dict(minmax(column(a),column(b))=>Float64(c)
+                for (c,a,b) in JuMP.quad_terms(object.func) if !iszero(c))
+            lo,hi = scalar_bounds(object.set)
+            key = native_quadratic_signature(linear,quadratic,lo-constant,hi-constant)
+            expected[key] = get(expected,key,0)+1
+        end
+    end
+    for row in native_rows
+        linear = Dict(Int(i)=>v for (i,v) in zip(row["linear_columns_zero_based"],row["linear_coefficients"]) if !iszero(v))
+        quadratic = Dict(minmax(Int(i),Int(j))=>v for (i,j,v) in
+            zip(row["quadratic_i_zero_based"],row["quadratic_j_zero_based"],row["quadratic_coefficients"]) if !iszero(v))
+        rhs,sense = row["rhs"],row["sense"]
+        key = native_quadratic_signature(linear,quadratic,sense=="<" ? -Inf : rhs,sense==">" ? Inf : rhs)
+        n = get(expected,key,0)
+        n>0 || error("Unmatched explicit native quadratic row")
+        n==1 ? delete!(expected,key) : (expected[key]=n-1)
+    end
+    isempty(expected) || error("Missing explicit native quadratic rows")
+    return length(native_rows)
+end
+
+function probe_gurobi!(out, model, blocks, opt; explicit_quadratics=false)
     NativeG3Solver.configure_bridges!(model,opt)
     NativeMOI.Utilities.attach_optimizer(JuMP.backend(model))
     native = JuMP.unsafe_backend(model)
@@ -203,8 +236,9 @@ function probe_gurobi!(out, model, blocks, opt)
     all(get(objective,i-1,0.)==c for (i,c) in enumerate(attributes.obj)) ||
         error("Actual Gurobi objective coefficients differ")
     cone_count = sum(length(c.cones) for c in blocks;init=0)
+    explicit_count = explicit_quadratics ? verify_explicit_quadratics(model,column,take["quadratic_rows"]) : 0
     extra_rows == 3cone_count && n == length(domains)+length(interval_slacks)+3cone_count &&
-        length(take["quadratic_rows"]) == cone_count || error("Unaccounted Gurobi bridge rows or columns")
+        length(take["quadratic_rows"]) == cone_count+explicit_count || error("Unaccounted Gurobi bridge rows or columns")
     for i in 0:n-1
         G3Readback.ok(Gurobi.GRBsetstrattrelement(native,"VarName",i,"V$i"))
     end
@@ -229,7 +263,7 @@ function probe_gurobi!(out, model, blocks, opt)
         "native_interval_slacks_exact"=>length(interval_slacks),
         "native_cones"=>cone_count,"native_file"=>basename(path),"native_model_sha256"=>native_sha(path),
         "g3_readback"=>cone_report,"objective"=>WeekStrengthAdmission.native_cost(model,native),
-        "reopened_binary64_equal"=>true)
+        "reopened_binary64_equal"=>true, "explicit_quadratic_rows"=>explicit_count)
 end
 
 function mosek_bounds(task, index, getter)
@@ -303,7 +337,7 @@ function probe_d24_native!(built, output; case_sha256, optimizer=nothing, object
         error("Native probe optimizer does not support this registered route")
     start = time_ns()
     JuMP.set_optimizer(model,opt)
-    report = backend == :gurobi ? probe_gurobi!(out,model,conic ? blocks : [],opt) :
+    report = backend == :gurobi ? probe_gurobi!(out,model,conic ? blocks : [],opt;explicit_quadratics=built.target=="L-COL") :
         probe_mosek!(out,model,blocks)
     native = JuMP.unsafe_backend(model)
     meta = Dict("optimization_performed"=>false,"backend"=>string(backend),

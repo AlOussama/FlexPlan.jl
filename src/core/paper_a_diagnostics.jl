@@ -11,6 +11,32 @@ hashfile(path)=bytes2hex(SHA.sha256(read(path)))
 entry(value;status="valid",unit="pu",method="independent_linear_algebra",theorem="T-C2A-001:028",residual=nothing)=Dict{String,Any}("value"=>value,"status"=>status,"unit"=>unit,"method"=>method,"theorem"=>theorem,"residual"=>residual)
 undefined(reason)=entry(nothing;status=reason)
 
+"""Independent incidence stamp in retained order for the unreduced SERIES_V1 domain."""
+function series_incidence(raw,t)
+    net=raw["paper_a_network"]
+    isempty(net["eliminated_physical_buses"]) && isempty(get(net,"fixed_sources_in_network",[])) ||
+        throw(ArgumentError("unsupported series incidence domain"))
+    names=String.(net["retained_physical_buses"])
+    idx=Dict(x=>i for (i,x) in enumerate(names))
+    buses=Dict(b["name"]=>b for b in values(raw["nw"][string(t)]["bus"]))
+    L=zeros(length(names),length(names))
+    for br in net["branch_primitives"]
+        br["status"]==0 && continue
+        br["status"]==1 && br["source_component"]=="lines" &&
+            get(br,"tap_ratio",1)==1 && get(br,"phase_shift",0)==0 ||
+            throw(ArgumentError("unsupported series incidence primitive"))
+        a,b=br["bus0"],br["bus1"]
+        va,vb=buses[a]["base_kv"],buses[b]["base_kv"]
+        va==vb && va>0 || throw(ArgumentError("unequal series voltage bases"))
+        r,x=br["r_phys"],br["x_phys"]
+        isfinite(r) && r>=0 && isfinite(x) && x>0 || throw(ArgumentError("invalid series impedance"))
+        w=(va^2/raw["baseMVA"])*x/(r^2+x^2)
+        i,j=idx[a],idx[b]
+        L[i,i]+=w; L[j,j]+=w; L[i,j]-=w; L[j,i]-=w
+    end
+    return L
+end
+
 """Independent physical stamp and passive elimination. Uses original AP1
 primitives and physical native source bases, never AP2 coefficients or B caches.
 The importer remains responsible for inventory/qualification acceptance.

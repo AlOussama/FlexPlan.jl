@@ -144,7 +144,7 @@ end
 Producer matrices are diagnostics only. Unit-tap lines are the bounded supported
 primitive; native transformer models need a separate validated conversion."""
 function network_reference(net::AbstractDict, buses::AbstractDict, base::Real;tol=1e-9, diagnostic_only=false,
-                           require_positive_eliminated=false)
+                           require_positive_eliminated=false, series=false)
     isfinite(base) && base>0 || throw(ArgumentError("invalid baseMVA"))
     issues = get(net,"passive_domain_issues",nothing)
     issues isa AbstractVector || throw(ArgumentError("missing passive-domain inventory status"))
@@ -225,6 +225,16 @@ function network_reference(net::AbstractDict, buses::AbstractDict, base::Real;to
         B=reduce(vcat,permutedims.(supplied))
         size(B)==size(B0) && all(isfinite,B) || throw(ArgumentError("invalid B0 reference dimensions"))
         norm(B0-B,Inf)
+    end
+    if series
+        isempty(ee) && isempty(get(net,"fixed_sources_in_network",String[])) &&
+            all(==("grounding_reference_unverified"),issues) ||
+            throw(ArgumentError("SERIES_V1 requires qualified unreduced AC primitives and separate sources"))
+        B0 == transpose(B0) && symmetric_z(B0;tol=0.0) ||
+            throw(ArgumentError("SERIES_V1 requires exact reciprocal Z offdiagonals"))
+        for i in axes(B0,1)
+            B0[i,i] = -sum(B0[i,j] for j in axes(B0,2) if i!=j;init=0.0)
+        end
     end
     return (ac_order=names,retained=r,eliminated=e,regions=regions,bus_to_region=mapping,
             S_base_MVA=Float64(base),

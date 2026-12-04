@@ -90,7 +90,9 @@ end
 
 _paper_a_formulation!(pm,nw,f::GershgorinGSCR)=constraint_gscr_gershgorin_sufficient(pm;nw)
 function _paper_a_formulation!(pm,nw,f::AbstractPaperAFormulation)
+    _paper_a_validate_series_policy(pm.data,f)
     x=_paper_a_online_expressions!(pm,nw)
+    _paper_a_anchor!(pm,nw,x.b_src)
     c=add_paper_a_constraints!(pm.model,x.B,x.p_fl,x.M,f;alpha=_uc_gscr_g_min(pm,nw))
     get!(pm.ext,:paper_a_certificates,Dict{Int,Any}())[nw]=c
     return c

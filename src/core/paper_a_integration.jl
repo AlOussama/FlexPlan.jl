@@ -343,6 +343,10 @@ function _paper_a_add_reference!(nw_ref,data,nw;validation_scope=:strict)
     synthetic=validation_scope==:synthetic_regression
     parametric=validation_scope==:parametric_study
     full37=_paper_a_full37(data)!==nothing
+    if _paper_a_series(data) || haskey(data,"_paper_a_series_anchor")
+        _paper_a_series(data) && full37 && _paper_a_registered_d24(data) ||
+            throw(ArgumentError("series strength metadata requires qualified registered D24"))
+    end
     validation_scope in (:strict,:synthetic_regression,:parametric_study) || throw(ArgumentError("unsupported validation scope"))
     if parametric
         _paper_a_validate_registered!(data)
@@ -358,7 +362,8 @@ function _paper_a_add_reference!(nw_ref,data,nw;validation_scope=:strict)
             throw(ArgumentError("Full37 physical grounding can remain unqualified in the screening model; other passive inputs must be verified"))
     end
     regional=PaperARegional.network_reference(net,nw_ref[:bus],base;diagnostic_only=synthetic || parametric || full37,
-        require_positive_eliminated=_paper_a_owner_scenario(data)!==nothing)
+        require_positive_eliminated=_paper_a_owner_scenario(data)!==nothing,
+        series=_paper_a_series(data))
     temporal=_paper_a_temporal(data,nw)
     if haskey(data,"dim")
         isapprox(dim_prop(data,nw,:scenario,"probability"),temporal.probability;atol=1e-9) || throw(ArgumentError("AP1 scenario dimension/temporal probability mismatch"))
@@ -529,7 +534,8 @@ function _paper_a_g1!(pm,nw)
     PaperARegional.symmetric_z(r.B0)
     constraints=_PM.con(pm,nw)[:gscr_gershgorin_sufficient]=Dict{Any,JuMP.ConstraintRef}()
     for (i,region) in enumerate(r.regions)
-        sigma=r.B0[i,i]-sum(abs(r.B0[i,j]) for j in eachindex(r.regions) if i!=j;init=0.0)
+        sigma=_paper_a_series(pm.data) ? 0.0 :
+            r.B0[i,i]-sum(abs(r.B0[i,j]) for j in eachindex(r.regions) if i!=j;init=0.0)
         constraints[region]=JuMP.@constraint(pm.model,sigma+x.b_src[i]>=alpha*x.p_fl[i])
     end
     return constraints

@@ -262,6 +262,7 @@ function _paper_a_validate_full37(data,binding)
     v isa AbstractDict && get(v,"battery_mode",nothing) in ("GFL_ONLY","GFM_ONLY","MIXED") &&
         (get(v,"formulation",nothing) in ("G0","G1","G2","G3") ||
          (day24 && v["formulation"] in ("BASE","LOCAL")) ||
+         (day24 && _paper_a_series(data) && v["formulation"] in ("M0-ALL","L-COL")) ||
          (week168 && v["formulation"] in ("M1","M2") && _paper_a_sha256_string(get(spec,"strength_register_sha256",nothing)))) &&
         PaperARegional.number(v,"alpha") in (day24 ? (1,2,3) : (0.5,1,2)) &&
         (!day24 || (v["hours"]==24 && v["battery_mode"]=="MIXED" &&
@@ -447,9 +448,12 @@ function _paper_a_validate_full37_template(pm,template)
     id=f isa ExactPSDGSCR ? "G0" : f isa GershgorinGSCR ? "G1" :
         f isa FixedScalingGSCR ? "G2" : f isa ExactEdgeSOCGSCR ? "G3" :
         f isa InverseBoundGSCR ? "M1" : f isa InteractionGSCR ? "M2" :
+        _paper_a_series(pm.data) && f isa SeriesVectorGSCR ? "M0-ALL" :
+        _paper_a_series(pm.data) && f isa SeriesColumnGSCR ? "L-COL" :
         _paper_a_registered_d24(pm.data) && f isa LocalRankOneGSCR ? "LOCAL" :
         _paper_a_registered_d24(pm.data) && f isa NoGSCR ? "BASE" : nothing
     id==spec["variant"]["formulation"] || throw(ArgumentError("Full37 template formulation mismatch"))
+    _paper_a_validate_series_policy(pm.data,f)
     if id=="G2"
         f.r==get(spec,"g2_r",nothing) && f.provenance==get(spec,"g2_r_sha256",nothing) ||
             throw(ArgumentError("Full37 G2 template must use the bound ordered vector and provenance"))
