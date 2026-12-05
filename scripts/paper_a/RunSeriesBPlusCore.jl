@@ -1,0 +1,261 @@
+# Included by the existing D24 runner. The historic account is never read for charges.
+include("SeriesBPlusResultEvidence.jl")
+using Dates: now, UTC
+
+const BPLUS_AUTHORITY = "669d01d26705a3653a3ee7540041b3f095054ba2"
+const BPLUS_REGISTER_BLOB = "31f84f509ac4bf4582436ce680b1fd609fea2755"
+const BPLUS_CORE_ACCOUNT = "M2A_S3_S4_BPLUS_669D01D_20261205"
+const BPLUS_CORE_TARGETS = Dict(
+    "P-Q70-D24-DCP-C-LOCAL-A2-PSD-EXACT_PSD" => ("C","LOCAL","mosek",1800),
+    "P-Q70-D24-DCP-C-G0-A2-PSD-EXACT_PSD" => ("C","G0","mosek",1800),
+    "P-Q70-D24-DCP-C-M0-ALL-A2-PSD" => ("C","M0-ALL","gurobi",1800),
+    "P-Q70-D24-DCP-I-LOCAL-A2-PSD-EXACT_COMPLETE_EDGE_SOC" => ("I","LOCAL","gurobi",7200),
+    "P-Q70-D24-DCP-I-G0-A2-PSD-EXACT_COMPLETE_EDGE_SOC" => ("I","G0","gurobi",7200),
+    "P-Q70-D24-DCP-I-M0-ALL-A2-PSD-EXACT_COUNT_BITS" => ("I","M0-ALL","gurobi",7200),
+)
+
+function bplus_registration(path,digest,position)
+    haskey(BPLUS_CORE_TARGETS,position) || error("outside the first B+ core waves")
+    native_sha(path)==digest || error("B+ registration identity differs")
+    gate = JSON.parsefile(path)
+    gate["authority"]==BPLUS_AUTHORITY && gate["register_blob"]==BPLUS_REGISTER_BLOB &&
+        gate["account"]==BPLUS_CORE_ACCOUNT && gate["candidate_id"]==position &&
+        gate["status"]=="READY_VERIFIED_REGISTERED" && !isempty(gate["independent_reviewer"]) ||
+        error("actual independent B+ T-FREEZE and registration are required")
+    for (name,expected) in pairs((source_custody="VERIFIED",rights="VERIFIED_LOCAL",
+            no_repeat="PASS_NEW_DISTINCT_SERIES_IDENTITY",export_contract="VERIFIED_CONTRACT_21"))
+        gate[string(name)]==expected || error("B+ registration predicate pending: $name")
+    end
+    domain,target,_,_=BPLUS_CORE_TARGETS[position]
+    route = if target=="M0-ALL"
+        domain=="C" ? "MCCORMICK_OUTER_PLUS_QUALIFIED_POINT" : "EXACT_COUNT_BITS"
+    else
+        domain=="C" ? "EXACT_PSD" : "EXACT_COMPLETE_EDGE_SOC"
+    end
+    gate["route"]==route || error("B+ registered route differs from the authorized target")
+    evidence=gate["evidence"]
+    for requirement in ("independent_native_review","independent_result_export_review",
+                        "same_family_no_repeat_review","source_rights_and_custody")
+        artifact=evidence[requirement]
+        native_sha(realpath(artifact["path"]))==artifact["sha256"] ||
+            error("registered evidence differs: $requirement")
+    end
+    gate
+end
+
+function verify_bplus_execution_sources(gate)
+    repo = normpath(joinpath(@__DIR__,"..",".."))
+    readchomp(`git -C $repo rev-parse HEAD`)==gate["consumer_commit"] &&
+        success(`git -C $repo diff --quiet HEAD --`) || error("B+ consumer source differs from T-FREEZE")
+    required = ("run_registered_d24.jl","RunSeriesBPlusCore.jl","SeriesBPlusResultEvidence.jl",
+        "Measure-SeriesBPlusRun.ps1","build_registered_d24.jl","probe_registered_d24_native.jl")
+    hashes = gate["source_file_hashes"]
+    all(name -> haskey(hashes, "scripts/paper_a/"*name),required) || error("incomplete B+ source manifest")
+    all(native_sha(joinpath(repo,path))==hash for (path,hash) in hashes) ||
+        error("B+ execution source hash mismatch")
+    project = realpath(joinpath(repo,"Project.toml"))
+    manifest = joinpath(repo,"Manifest-v$(VERSION.major).$(VERSION.minor).toml")
+    string(VERSION)==gate["julia_version"] && realpath(Base.active_project())==project &&
+        native_sha(project)==gate["julia_project_sha256"] &&
+        native_sha(manifest)==gate["julia_manifest_sha256"] &&
+        native_sha(joinpath(Sys.BINDIR,Base.julia_exename()))==gate["julia_executable_sha256"] ||
+        error("B+ Julia environment differs from T-FREEZE")
+end
+
+function bplus_reservation_budget(ledger,position,seconds,published)
+    ispath(joinpath(ledger,position)) && error("B+ attempt already reserved")
+    totals = Dict("C"=>0.0,"I"=>0.0)
+    for id in readdir(ledger)
+        d,_,_,cap = BPLUS_CORE_TARGETS[id]
+        attempt = joinpath(ledger,id)
+        reservation = JSON.parsefile(joinpath(attempt,"attempt.json"))
+        reservation["candidate_id"]==id && 0<reservation["limit_s"]<=cap ||
+            error("invalid B+ reservation")
+        # A missing receipt is an unresolved charge and a stop, not an available balance.
+        completed = JSON.parsefile(joinpath(attempt,"termination.json"))
+        elapsed = completed["optimizer_wall_s"]
+        elapsed isa Real && !(elapsed isa Bool) && isfinite(elapsed) && elapsed>=0 ||
+            error("invalid B+ measured solver wall")
+        proof=published[id]
+        proof["verified_remote_readback"]===true &&
+            proof["termination_sha256"]==native_sha(joinpath(attempt,"termination.json")) &&
+            occursin(r"^[0-9a-f]{40}$",proof["remote_commit"]) ||
+            error("earlier B+ attempt lacks verified publication: $id")
+        totals[d] += elapsed
+    end
+    domain = BPLUS_CORE_TARGETS[position][1]
+    totals[domain]+seconds <= (domain=="C" ? 5400 : 21600) &&
+        sum(values(totals))+seconds <= 27000 || error("first B+ waves' wall allowance exhausted")
+end
+
+function bplus_disk_state(root)
+    retained = sum(filesize(joinpath(directory,name))
+        for (directory,_,names) in walkdir(root) for name in names;init=0)
+    return (;retained_bytes=retained,available_bytes=diskstat(root).available)
+end
+
+function check_bplus_disk(root)
+    state=bplus_disk_state(root)
+    state.retained_bytes < 24 * 2^30 && state.available_bytes >= 8 * 2^30 ||
+        error("B+ retention or E: headroom limit reached")
+    return state
+end
+
+function bplus_labels(built)
+    labels=Dict{JuMP.ConstraintRef,NamedTuple}()
+    pm=built.pm
+    for nw in FP.nw_ids(pm)
+        for (family,container) in PM.con(pm,nw)
+            container isa AbstractDict || continue
+            for (key,row) in container
+                row isa JuMP.ConstraintRef || continue
+                labels[row]=(;hour=nw,family=string(family),key=repr(key))
+            end
+        end
+        cert=pm.ext[:paper_a_certificates][nw]
+        for (block_id,block) in enumerate(cert.kind=="LOCAL" ? cert.blocks : [cert])
+            if hasproperty(block,:psd)
+                labels[block.psd]=(;hour=nw,family="strength_psd",key=string(block_id))
+            end
+            for role in (:rows,:cones)
+                hasproperty(block,role) || continue
+                for (i,row) in enumerate(getproperty(block,role))
+                    labels[row]=(;hour=nw,family=string(cert.kind,"_",role),key=string(block_id,"/",i))
+                end
+            end
+        end
+    end
+    labels[built.expansion.quota_row]=(;hour=nothing,family="renewable_energy_quota",key="overall")
+    return labels
+end
+
+function bplus_terminal_attribute(f)
+    try
+        return SeriesBPlusResultEvidence.optional(f)
+    catch e
+        return (;value=nothing,reason=string(nameof(typeof(e))),error=sprint(showerror,e))
+    end
+end
+
+function run_bplus_core(root,registration,digest,case_path,inputs,bridge,position)
+    started = time_ns()
+    gate = bplus_registration(registration,digest,position)
+    verify_bplus_execution_sources(gate)
+    domain,target,backend,cap = BPLUS_CORE_TARGETS[position]
+    integer = domain=="I"
+    seconds = gate["solver_limit_s"]
+    seconds isa Integer && !(seconds isa Bool) && 0<seconds<=cap ||
+        error("case limit exceeds the B+ cell")
+    settings=gate["production_solver_settings"]
+    check_d24_settings(settings,backend,integer,seconds)
+    threads = settings[backend=="mosek" ? "MSK_IPAR_NUM_THREADS" : "Threads"]
+    threads==1 || error("B+ requires one solver thread")
+    root = realpath(root)
+    startswith(uppercase(replace(root,'\\'=>'/')),"E:/") &&
+        basename(root)==BPLUS_CORE_ACCOUNT && root==realpath(gate["production_root"]) ||
+        error("wrong B+ custody root")
+    disk_before=check_bplus_disk(root)
+    monitor_out = realpath(ENV["PAPER_A_BPLUS_MEASURED_OUTPUT"])
+    startswith(uppercase(replace(monitor_out,'\\'=>'/')),uppercase(replace(root,'\\'=>'/'))*"/") &&
+        isfile(joinpath(monitor_out,"resource_samples.csv")) || error("B+ run must be measured inside its custody root")
+    monitor_session_path=joinpath(monitor_out,"monitor_session.json")
+    monitor_session=JSON.parsefile(monitor_session_path)
+    monitor_session["schema"]=="paper_a.series_bplus.monitor_session.v1" &&
+        monitor_session["root_pid"]==getpid() || error("B+ monitor process identity differs")
+    lock=joinpath(root,"production_active")
+    mkdir(lock)
+    try
+        ledger=mkpath(joinpath(root,"BPLUS_CORE_ATTEMPTS"))
+        bplus_reservation_budget(ledger,position,seconds,gate["prior_attempt_publications"])
+        # Build/attach before charging the new one-attempt production account.
+        audit = mktempdir(root;prefix="BPLUS_PREFLIGHT_",cleanup=false)
+        source_sha=gate["source_case_sha256"]
+        build_start=time_ns()
+        build_start_utc = string(now(UTC))*"Z"
+        built=build_prepared_d24(case_path,source_sha,inputs,bridge,target,2,integer;series=true,bplus_core=true)
+        built.profile==gate["profile_sha256"] && built.source_hashes==gate["source_hashes"] ||
+            error("profile or data hashes differ from B+ independent registration")
+        build_done = time_ns()
+        build_end_utc = string(now(UTC))*"Z"
+        optimizer = JuMP.optimizer_with_attributes(backend=="mosek" ? MosekTools.Optimizer : Gurobi.Optimizer,settings...)
+        objective_divisor = gate["objective_divisor"]
+        (;model,receipt) = probe_d24_native!(built,joinpath(audit,"native");
+            case_sha256=source_sha,optimizer,objective_divisor)
+        for key in ("native_model_content_sha256","native_model_content_hash_scheme","column_map_sha256",
+                    "solver_version","backend","native_settings","objective_divisor")
+            receipt[key]==gate[key] || error("fresh native B+ readback differs: $key")
+        end
+        pattern = backend=="mosek" ? r"(?i)^mosek64[^/]*\.dll$" : r"(?i)^gurobi\d+\.dll$"
+        libraries = unique(realpath(path) for path in Libdl.dllist() if isfile(path) && occursin(pattern,basename(path)))
+        length(libraries)==1 && native_sha(only(libraries))==gate["solver_library_sha256"] ||
+            error("B+ native solver library differs")
+        all(JuMP.get_optimizer_attribute(model,key)==value for (key,value) in settings) ||
+            error("B+ effective solver setting differs")
+        disk_presolve=check_bplus_disk(root)
+        attach_done = time_ns()
+        attempt = joinpath(ledger,position)
+        mkdir(attempt)
+        identity = Dict(key=>gate[key] for key in ("native_model_content_sha256","column_map_sha256",
+            "profile_sha256","source_case_sha256","consumer_commit"))
+        identity["registration_sha256"] = digest
+        native_json(joinpath(attempt,"attempt.json"),Dict(
+            "candidate_id"=>position,"limit_s"=>seconds,"registration_sha256"=>digest,
+            "solver_library_sha256"=>gate["solver_library_sha256"],
+            "native_receipt_sha256"=>native_sha(joinpath(audit,"native","native_probe_receipt.json")),
+            "native_dir"=>joinpath(audit,"native"),"input_and_admission_wall_s"=>(build_start-started)/1e9,
+            "build_wall_s"=>(build_done-build_start)/1e9,
+            "monitor_session_sha256"=>native_sha(monitor_session_path),
+            "disk_before"=>disk_before,"disk_presolve"=>disk_presolve,
+            "monitor_dir"=>monitor_out,"build_start_utc"=>build_start_utc,"build_end_utc"=>build_end_utc,
+            "attach_readback_wall_s"=>(attach_done-build_done)/1e9))
+        native_json(joinpath(attempt,"position_spec.json"),merge(identity,Dict(
+            "position_id"=>position,"target"=>target,"build_alpha"=>2,"integer"=>integer,
+            "scenario"=>"nominal","scenario_delta_sha256"=>nothing,"source_hashes"=>built.source_hashes,
+            "operator"=>"SERIES_V1","policy"=>"SERIES_PSD","objective_divisor"=>objective_divisor)))
+        optimizer_start=time_ns()
+        optimizer_start_utc = string(now(UTC))*"Z"
+        solver_error=nothing
+        try
+            JuMP.optimize!(model)
+        catch e
+            solver_error=sprint(showerror,e)
+        finally
+            elapsed=(time_ns()-optimizer_start)/1e9
+            native_json(joinpath(attempt,"termination.json"),Dict(
+                "candidate_id"=>position,"optimizer_wall_s"=>elapsed,"cap_s"=>seconds,
+                "optimizer_start_utc"=>optimizer_start_utc,"optimizer_end_utc"=>string(now(UTC))*"Z",
+                "wall_overshoot_s"=>max(0.0,elapsed-seconds),"solver_error"=>solver_error,
+                "termination_status"=>bplus_terminal_attribute(() -> string(JuMP.termination_status(model))),
+                "primal_status"=>bplus_terminal_attribute(() -> string(JuMP.primal_status(model))),
+                "dual_status"=>bplus_terminal_attribute(() -> string(JuMP.dual_status(model))),
+                "native_result_count"=>bplus_terminal_attribute(() -> JuMP.result_count(model)),
+                "status"=>"PENDING_ORIGINAL_EVIDENCE_REVIEW"))
+        end
+        export_start=time_ns()
+        try
+            SeriesBPlusResultEvidence.capture!(attempt,model;integer,attempt_id=position,
+                route=gate["route"],objective_divisor,identity,labels=bplus_labels(built))
+            JuMP.has_values(model) && RegisteredD24Evidence.export_point!(attempt,built,position)
+        catch e
+            native_json(joinpath(attempt,"export_failure.json"),Dict("error"=>sprint(showerror,e),
+                "evidence_status"=>"PARTIAL_EXPORT_PRESERVED"))
+            rethrow()
+        finally
+            native_json(joinpath(attempt,"phase_timing.json"),Dict("export_wall_s"=>(time_ns()-export_start)/1e9,
+                "elapsed_through_export_s"=>(time_ns()-started)/1e9))
+            termination=JSON.parsefile(joinpath(attempt,"termination.json"))
+            native_json(joinpath(monitor_out,"measured_phases.json"),Dict(
+                "candidate_id"=>position,"build_start_utc"=>build_start_utc,"build_end_utc"=>build_end_utc,
+                "optimizer_start_utc"=>termination["optimizer_start_utc"],
+                "optimizer_end_utc"=>termination["optimizer_end_utc"]))
+            native_json(joinpath(attempt,"disk_after_export.json"),bplus_disk_state(root))
+            names=readdir(attempt)
+            native_json(joinpath(attempt,"raw_output_sha256.json"),Dict(
+                name=>native_sha(joinpath(attempt,name)) for name in names if isfile(joinpath(attempt,name))))
+        end
+        check_bplus_disk(root)
+        isnothing(solver_error) || error("B+ solver error, attempt retained: $solver_error")
+    finally
+        rm(lock)
+    end
+end

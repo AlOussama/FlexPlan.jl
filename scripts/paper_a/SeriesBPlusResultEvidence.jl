@@ -1,0 +1,217 @@
+module SeriesBPlusResultEvidence
+
+import JSON
+import JuMP
+import Mosek
+import MosekTools
+using SHA
+
+const MOI = JuMP.MOI
+
+function optional(f)
+    try
+        value = f()
+        if value isa Real && !isfinite(value)
+            return (;value=nothing,reason=isnan(value) ? "NAN" : value>0 ? "POSITIVE_INFINITY" : "NEGATIVE_INFINITY")
+        end
+        return (;value,reason=nothing)
+    catch e
+        e isa Union{MOI.UnsupportedAttribute,MOI.GetAttributeNotAllowed,MOI.ResultIndexBoundsError} || rethrow()
+        return (;value=nothing,reason=string(nameof(typeof(e))))
+    end
+end
+
+serializable(x::AbstractMatrix) = [serializable(collect(row)) for row in eachrow(x)]
+serializable(x::AbstractVector) = serializable.(x)
+serializable(x::AbstractFloat) = isfinite(x) ? x : string(x)
+serializable(x) = x
+jsonline(io,x) = println(io,JSON.json(x))
+
+function native_constraint_results(io,backend,result,dual_status)
+    written = 0
+    missing = Dict{String,Int}()
+    for (F,S) in MOI.get(backend,MOI.ListOfConstraintTypesPresent())
+        family = string(F,"-in-",S)
+        for index in MOI.get(backend,MOI.ListOfConstraintIndices{F,S}())
+            dual = optional(() -> MOI.get(backend,MOI.ConstraintDual(result),index))
+            coordinate = (;result,family,native_moi_index=index.value,dual_status=string(dual_status))
+            if dual.reason !== nothing
+                missing[dual.reason] = get(missing,dual.reason,0)+1
+                jsonline(io,(;coordinate...,value=nothing,availability=dual.reason))
+                continue
+            end
+            encoding = S <: MOI.PositiveSemidefiniteConeTriangle ? "MOI_TRIANGLE_COLUMN_MAJOR" :
+                S <: MOI.PositiveSemidefiniteConeSquare ? "MOI_SQUARE_COLUMN_MAJOR" : "MOI_NATIVE_ORDER"
+            jsonline(io,(;coordinate...,encoding,availability="AVAILABLE",
+                dimension=dual.value isa Number ? 1 : length(dual.value),value=serializable(dual.value),
+                original_constraint_id=nothing, original_map_status="UNVERIFIED_NATIVE_ONLY"))
+            written += 1
+        end
+    end
+    return (;written,missing)
+end
+
+function mosek_task_row(backend,idx,expected,set)
+    expected isa MOI.ScalarAffineFunction{Float64} || return nothing
+    bounds = if set isa MOI.EqualTo
+        (set.value-expected.constant,set.value-expected.constant)
+    elseif set isa MOI.LessThan
+        (-Inf,set.upper-expected.constant)
+    elseif set isa MOI.GreaterThan
+        (set.lower-expected.constant,Inf)
+    elseif set isa MOI.Interval
+        (set.lower-expected.constant,set.upper-expected.constant)
+    else
+        return nothing
+    end
+    task=MOI.get(backend,MOI.RawSolver())
+    row=MosekTools.row(backend,idx)
+    kind,lo,hi=Mosek.getconbound(task,row)
+    actual_bounds=(kind in (Mosek.MSK_BK_LO,Mosek.MSK_BK_RA,Mosek.MSK_BK_FX) ? lo : -Inf,
+        kind in (Mosek.MSK_BK_UP,Mosek.MSK_BK_RA,Mosek.MSK_BK_FX) ? hi : Inf)
+    actual_bounds==bounds || return nothing
+    _,columns,coefficients=Mosek.getarow(task,row)
+    original=Dict(Int(MosekTools.column(backend,term.variable).value)=>term.coefficient
+        for term in MOI.Utilities.canonical(expected).terms if !iszero(term.coefficient))
+    native=Dict(Int(column)=>coefficient for (column,coefficient) in zip(columns,coefficients) if !iszero(coefficient))
+    return original==native ? (;idx,task_row=Int(row),method="EXACT_MOSEK_TASK_ROW") : nothing
+end
+
+function direct_native_coordinate(model,backend,ref,original)
+    idx = try
+        JuMP.optimizer_index(ref)
+    catch e
+        e isa Union{MOI.UnsupportedAttribute,MOI.GetAttributeNotAllowed} ||
+            occursin("bridged",lowercase(sprint(showerror,e))) || rethrow()
+        return nothing
+    end
+    idx === nothing && return nothing
+    coordinate = i -> JuMP.optimizer_index(JuMP.VariableRef(model,i))
+    expected = MOI.Utilities.map_indices(coordinate,JuMP.moi_function(original.func))
+    if backend isa MosekTools.Optimizer && idx isa MOI.ConstraintIndex{MOI.ScalarAffineFunction{Float64}}
+        return mosek_task_row(backend,idx,expected,original.set)
+    end
+    function_value=optional(() -> MOI.get(backend,MOI.ConstraintFunction(),idx))
+    set_value=optional(() -> MOI.get(backend,MOI.ConstraintSet(),idx))
+    function_value.reason===nothing && set_value.reason===nothing || return nothing
+    raw_function=function_value.value
+    raw_set=set_value.value
+    typeof(expected)==typeof(raw_function) && raw_set==original.set || return nothing
+    same = if expected isa Union{MOI.VariableIndex,MOI.VectorOfVariables}
+        expected == raw_function
+    else
+        isapprox(MOI.Utilities.canonical(expected),MOI.Utilities.canonical(raw_function);atol=0.0,rtol=0.0)
+    end
+    return same ? (;idx,task_row=nothing,method="EXACT_DIRECT_FUNCTION_AND_SET") : nothing
+end
+
+function original_constraint_results(io,model,backend,result;primal_status,dual_status,integer,objective_divisor,labels)
+    written = 0
+    directly_mapped = 0
+    for ref in JuMP.all_constraints(model;include_variable_in_set_constraints=true)
+        obj = JuMP.constraint_object(ref)
+        original_set = string(typeof(obj.set))
+        value = primal_status==MOI.NO_SOLUTION ? nothing : JuMP.value.(obj.func;result)
+        coordinate = integer || dual_status==MOI.NO_SOLUTION ? nothing : direct_native_coordinate(model,backend,ref,obj)
+        dual = if coordinate===nothing
+            reason = integer ? "MIXED_INTEGER_NO_GLOBAL_MULTIPLIERS" :
+                dual_status==MOI.NO_SOLUTION ? "NO_DUAL_RESULT" : "NO_VERIFIED_DIRECT_MAPPING"
+            (;value=nothing,reason)
+        else
+            directly_mapped += 1
+            optional(() -> MOI.get(backend,MOI.ConstraintDual(result),coordinate.idx))
+        end
+        sense = if obj.set isa MOI.LessThan
+            (;sense="LE",rhs=obj.set.upper,slack=value===nothing ? nothing : obj.set.upper-value)
+        elseif obj.set isa MOI.GreaterThan
+            (;sense="GE",rhs=obj.set.lower,slack=value===nothing ? nothing : value-obj.set.lower)
+        elseif obj.set isa MOI.EqualTo
+            (;sense="EQ",rhs=obj.set.value,slack=value===nothing ? nothing : value-obj.set.value)
+        else
+            (;sense=original_set,rhs=nothing,slack=nothing)
+        end
+        jsonline(io,(;result,jump_constraint_index=JuMP.index(ref).value,original_set,
+            original_function=string(typeof(JuMP.moi_function(obj.func))),name=JuMP.name(ref),
+            original_label=get(labels,ref,nothing),
+            sense=sense.sense,rhs=serializable(sense.rhs),signed_slack=serializable(sense.slack),
+            original_activity=serializable(value),row_units="ORIGINAL_MODEL_COORDINATE",
+            native_moi_index=coordinate===nothing ? nothing : coordinate.idx.value,
+            native_task_row=coordinate===nothing ? nothing : coordinate.task_row,
+            mapping=coordinate===nothing ? nothing : coordinate.method,
+            native_dual=serializable(dual.value),dual_availability=dual.reason,
+            dual_original_objective_scale=dual.value===nothing || dual_status!=MOI.FEASIBLE_POINT ? nothing :
+                serializable(objective_divisor .* dual.value)))
+        written += 1
+    end
+    return (;written,directly_mapped)
+end
+
+function capture!(directory,model;integer,attempt_id,route,objective_divisor,identity,labels=Dict())
+    backend = JuMP.unsafe_backend(model)
+    model_id = (;attempt_id,route,integer,objective_divisor,identity)
+    termination=JuMP.termination_status(model)
+    solver_measure(f) = termination==MOI.OPTIMIZE_NOT_CALLED ?
+        (;value=nothing,reason="OPTIMIZE_NOT_CALLED") : optional(f)
+    summary = Dict{String,Any}(
+        "schema"=>"paper_a.series_bplus.result.v1","model"=>model_id,
+        "termination_status"=>string(termination),
+        "raw_status"=>solver_measure(() -> MOI.get(backend,MOI.RawStatusString())),
+        "native_solve_wall_s"=>solver_measure(() -> MOI.get(backend,MOI.SolveTimeSec())),
+        "native_barrier_iterations"=>solver_measure(() -> MOI.get(backend,MOI.BarrierIterations())),
+        "native_simplex_iterations"=>solver_measure(() -> MOI.get(backend,MOI.SimplexIterations())),
+        "native_node_count"=>integer ? solver_measure(() -> MOI.get(backend,MOI.NodeCount())) :
+            (;value=nothing,reason="CONTINUOUS_ROUTE"),
+        "native_objective_bound"=>solver_measure(() -> MOI.get(backend,MOI.ObjectiveBound())),
+        "native_relative_gap"=>solver_measure(() -> MOI.get(backend,MOI.RelativeGap())),
+        "native_result_count"=>JuMP.result_count(model),"results"=>Any[],
+        "dual_scope"=>"AS_RETURNED_BY_NATIVE_MOI_SOLVED_OBJECTIVE_SCALE",
+        "no_result_dual_reason"=>integer ? "MIXED_INTEGER_NO_GLOBAL_MULTIPLIERS" : "NO_DUAL_RESULT")
+    dual_path = joinpath(directory,"native_constraint_dual.jsonl")
+    primal_path = joinpath(directory,"jump_variable_primal.jsonl")
+    original_path = joinpath(directory,"original_constraint_result.jsonl")
+    path = joinpath(directory,"result_availability.json")
+    any(ispath,(dual_path,primal_path,original_path,path)) && error("result evidence already exists")
+    open(dual_path,"w") do dual_io
+        open(primal_path,"w") do primal_io
+            open(original_path,"w") do original_io
+            for result in 1:summary["native_result_count"]
+                primal = JuMP.primal_status(model;result)
+                dual = JuMP.dual_status(model;result)
+                if primal != MOI.NO_SOLUTION
+                    for v in JuMP.all_variables(model)
+                        jsonline(primal_io,(;result,jump_index=JuMP.index(v).value,
+                            value=serializable(JuMP.value(v;result))))
+                    end
+                    flush(primal_io)
+                end
+                raw_duals = if !integer && dual != MOI.NO_SOLUTION
+                    rows = native_constraint_results(dual_io,backend,result,dual)
+                    flush(dual_io)
+                    rows
+                else
+                    reason = integer ? "MIXED_INTEGER_NO_GLOBAL_MULTIPLIERS" : "NO_DUAL_RESULT"
+                    (;written=0,missing=Dict(reason=>1))
+                end
+                native_dual_objective = dual==MOI.NO_SOLUTION ? nothing :
+                    optional(() -> MOI.get(backend,MOI.DualObjectiveValue(result)))
+                original_rows = original_constraint_results(original_io,model,backend,result;
+                    primal_status=primal,dual_status=dual,integer,objective_divisor,labels)
+                flush(original_io)
+                push!(summary["results"],(;result,primal_status=string(primal),dual_status=string(dual),
+                    native_primal_objective=primal==MOI.NO_SOLUTION ? nothing :
+                        optional(() -> MOI.get(backend,MOI.ObjectiveValue(result))),
+                    native_dual_objective,raw_duals,original_rows))
+            end
+            end
+        end
+    end
+    for data_path in (dual_path,primal_path,original_path)
+        summary[basename(data_path)*"_sha256"] = open(io -> bytes2hex(sha256(io)),data_path)
+    end
+    open(path,"w") do io
+        jsonline(io,summary)
+    end
+    return path
+end
+
+end

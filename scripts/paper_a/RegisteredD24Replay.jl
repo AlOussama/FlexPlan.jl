@@ -56,14 +56,15 @@ function physical_diagonals(built, hour, regional, point)
     return b,p
 end
 
-function spectral_replay(built, point)
+function spectral_replay(built, point;passive_operator=nothing)
     built.target in ("LOCAL","G0") || return NamedTuple[]
     evaluator(v) = point[v]
     results = NamedTuple[]
     for (t, affine) in sort!(collect(built.pm.ext[:paper_a_online]);by=first)
         regional = PM.ref(built.pm,t,:paper_a_regional)
         diagonal,p = physical_diagonals(built,t,regional,point)
-        b = regional.B0 + Diagonal(diagonal)
+        B0 = passive_operator===nothing ? regional.B0 : passive_operator(t)
+        b = B0 + Diagonal(diagonal)
         b_error = maximum(abs.(diagonal .- value.(Ref(evaluator),affine.b_src)))
         p_error = maximum(abs.(p .- value.(Ref(evaluator),affine.p_fl)))
         diagonal_scale = max(1.,maximum(abs,diagonal),maximum(abs,p))
@@ -83,6 +84,48 @@ function spectral_replay(built, point)
             scale = max(1.,abs(first(eig)),abs(last(eig)))
             push!(results,(;hour=t,block=index,eigmin=first(eig),scale,b_error,p_error,
                 passes=first(eig)>=-1e-8*scale && max(b_error,p_error)<=1e-8*diagonal_scale))
+        end
+    end
+    return results
+end
+
+"""Evaluate the original bounded-vector target, independent of stored product auxiliaries."""
+function series_vector_replay(built, point, raw, series_incidence)
+    built.target=="M0-ALL" || error("expected the M0-ALL target")
+    results=NamedTuple[]
+    for t in sort!(collect(PM.nw_ids(built.pm)))
+        regional=PM.ref(built.pm,t,:paper_a_regional)
+        d,p=physical_diagonals(built,t,regional,point)
+        B0=series_incidence(raw,t)
+        regions=Dict(r=>i for (i,r) in enumerate(regional.regions))
+        for (k,buses) in enumerate(regional.islands)
+            indices=[regions[regional.bus_to_region[b]] for b in buses]
+            source=d[indices]
+            rhs=built.alpha .* p[indices]
+            if all(iszero,rhs)
+                push!(results,(;hour=t,island=k,status="ZERO_EXPOSURE",rho_min=0.0,rho_max=0.0,
+                    residual_inf=0.0,rhs_scale=1.0,source_sum=sum(source)))
+                continue
+            end
+            if any(<(0),source) || any(<(0),rhs) || all(iszero,source)
+                push!(results,(;hour=t,island=k,
+                    status=all(iszero,source) ? "EXPOSED_SOURCE_FREE" : "INVALID_ORIGINAL_DIAGONAL",
+                    rho_min=missing,rho_max=missing,residual_inf=missing,rhs_scale=max(1.,norm(rhs,Inf)),
+                    source_sum=sum(source)))
+                continue
+            end
+            B=B0[indices,indices]+Diagonal(source)
+            factor=cholesky(Symmetric(B);check=false)
+            if !issuccess(factor)
+                push!(results,(;hour=t,island=k,status="SPD_NUMERICAL_UNRESOLVED",
+                    rho_min=missing,rho_max=missing,residual_inf=missing,rhs_scale=max(1.,norm(rhs,Inf)),
+                    source_sum=sum(source)))
+                continue
+            end
+            rho=factor\rhs
+            push!(results,(;hour=t,island=k,status="BOUNDED_VECTOR_DIAGNOSTIC",
+                rho_min=minimum(rho),rho_max=maximum(rho),residual_inf=norm(B*rho-rhs,Inf),
+                rhs_scale=max(1.,norm(rhs,Inf)),source_sum=sum(source)))
         end
     end
     return results

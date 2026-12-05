@@ -1,5 +1,7 @@
 # Solver-free native qualification of one B+ D24 A2 core candidate.
 include("qualify_series_s2.jl")
+include("SeriesBPlusResultEvidence.jl")
+using Dates: now, UTC
 
 const BPLUS_CASE_SHA = "89d9cab1a8005ba411edfa76ddd5149357caa9dc6ebe63d75001cd92f779c5d3"
 const BPLUS_BASE_OPERATIONAL = Dict(
@@ -7,6 +9,26 @@ const BPLUS_BASE_OPERATIONAL = Dict(
     "I" => "2d670eb14b06dbd070ab1dcdff24b65277b69851707bffdd90fd9484817de169",
 )
 const BPLUS_BASE_COLUMNS = 44851
+const BPLUS_REFERENCE_SETTINGS_SHA = "55996d26ccda03bb840c44d48783e1771a89b720cf0bd3c674528c8da8975159"
+
+function bplus_reference_options(path, domain, target)
+    if path === nothing
+        return (;optimizer=nothing,objective_divisor=1.0,settings_reference_sha256=nothing)
+    end
+    native_sha(path)==BPLUS_REFERENCE_SETTINGS_SHA || error("historical settings digest mismatch")
+    # Reuse the effective settings of the corresponding admitted backend and cell size.
+    # Reading this receipt does not reuse an old execution ID or reservation.
+    reference = if target=="M0-ALL"
+        domain=="C" ? "D24-C-BASE" : "D24-I-G0-A1"
+    else
+        "D24-$domain-$target-A1"
+    end
+    cell=JSON.parsefile(path)["cells"][reference]
+    solver=domain=="C" && target!="M0-ALL" ? MosekTools.Optimizer : Gurobi.Optimizer
+    settings=cell["production_solver_settings"]
+    return (;optimizer=JuMP.optimizer_with_attributes(solver,settings...),
+        objective_divisor=cell["objective_divisor"],settings_reference_sha256=BPLUS_REFERENCE_SETTINGS_SHA)
+end
 
 function verify_bplus_threshold(built)
     pm = built.pm
@@ -52,7 +74,7 @@ function verify_bplus_threshold(built)
     return total
 end
 
-function qualify_bplus_core(config, domain, target, out)
+function qualify_bplus_core(config, domain, target, out, settings_path=nothing)
     domain in ("C","I") || error("expected decision domain C or I")
     target in ("LOCAL","G0","M0-ALL") || error("expected LOCAL, G0 or M0-ALL")
     out = realpath(out)
@@ -60,13 +82,18 @@ function qualify_bplus_core(config, domain, target, out)
     diskstat(out).available >= 8 * 2^30 || error("insufficient E: headroom")
     preflight_path = joinpath(out,"preflight.json")
     ispath(preflight_path) && error("qualification directory is already in use")
+    options=bplus_reference_options(settings_path,domain,target)
     report = Dict{String,Any}("build_start_ns"=>time_ns(),"optimizer_calls"=>0,
         "status"=>"BUILD_STARTED","operator"=>"SERIES_V1","policy"=>"SERIES_PSD",
-        "alpha"=>2,"domain"=>domain,"target"=>target,"source_case_sha256"=>BPLUS_CASE_SHA)
+        "alpha"=>2,"domain"=>domain,"target"=>target,"source_case_sha256"=>BPLUS_CASE_SHA,
+        "settings_reference_sha256"=>options.settings_reference_sha256)
     native_json(preflight_path,report)
+    build_start_utc=string(now(UTC))*"Z"
+    build_end_utc=nothing
     try
         built = build_prepared_d24(config["case"],BPLUS_CASE_SHA,config["native_csv_dir"],
             config["cost_bridge"],target,2,domain=="I";series=true,bplus_core=true)
+        build_end_utc=string(now(UTC))*"Z"
         canonical = operational_signature(built,BPLUS_BASE_COLUMNS)
         canonical.count==58827 && canonical.sha256==BPLUS_BASE_OPERATIONAL[domain] ||
             error("operational constraints, original domains or objective differ from BASE")
@@ -74,8 +101,19 @@ function qualify_bplus_core(config, domain, target, out)
         report["anchor"] = verify_policy_rows(built,nothing,nothing)
         report["threshold_checks"] = verify_bplus_threshold(built)
         report["build_check_wall_s"] = (time_ns()-report["build_start_ns"])/1e9
-        probe = probe_d24_native!(built,joinpath(out,"native");case_sha256=BPLUS_CASE_SHA)
+        probe = probe_d24_native!(built,joinpath(out,"native");case_sha256=BPLUS_CASE_SHA,
+            optimizer=options.optimizer,objective_divisor=options.objective_divisor)
         report["native_receipt_sha256"] = native_sha(joinpath(out,"native","native_probe_receipt.json"))
+        proof_dir=mkdir(joinpath(out,"no_result_export"))
+        export_proof=SeriesBPlusResultEvidence.capture!(proof_dir,probe.model;
+            integer=domain=="I",attempt_id=domain*"-"*target,route="P1_ATTACH_ONLY",
+            objective_divisor=options.objective_divisor,identity=Dict(
+                "native_model_content_sha256"=>probe.receipt["native_model_content_sha256"],
+                "column_map_sha256"=>probe.receipt["column_map_sha256"]))
+        availability=JSON.parsefile(export_proof)
+        availability["termination_status"]=="OPTIMIZE_NOT_CALLED" && availability["native_result_count"]==0 ||
+            error("solver-free attachment must have no optimization result")
+        report["no_result_export_sha256"]=native_sha(export_proof)
         report["status"] = probe.receipt["status"]
     catch e
         report["status"] = "FAILED_PRESERVED"
@@ -84,11 +122,15 @@ function qualify_bplus_core(config, domain, target, out)
     finally
         report["wall_s"] = (time_ns()-report["build_start_ns"])/1e9
         native_json(joinpath(out,"qualification.json"),report)
+        native_json(joinpath(out,"measured_phases.json"),Dict(
+            "build_start_utc"=>build_start_utc,"build_end_utc"=>build_end_utc,
+            "optimizer_start_utc"=>nothing,"optimizer_end_utc"=>nothing))
     end
     return report
 end
 
 if abspath(PROGRAM_FILE)==@__FILE__
-    length(ARGS)==4 || error("Usage: qualify_series_bplus_core.jl FROZEN_S2_INPUT_CONFIG C|I TARGET E_OUTPUT")
-    qualify_bplus_core(JSON.parsefile(ARGS[1]),ARGS[2],ARGS[3],ARGS[4])
+    length(ARGS) in (4,5) ||
+        error("Usage: qualify_series_bplus_core.jl FROZEN_S2_INPUT_CONFIG C|I TARGET E_OUTPUT [FROZEN_SETTINGS_REFERENCE]")
+    qualify_bplus_core(JSON.parsefile(ARGS[1]),ARGS[2:end]...)
 end

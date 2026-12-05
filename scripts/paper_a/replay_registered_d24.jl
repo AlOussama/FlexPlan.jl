@@ -11,8 +11,10 @@ function main(args)
     bytes2hex(sha256(read(point_path)))==point_sha || error("Frozen point digest differs")
     bytes2hex(sha256(read(coords_path)))==coords_sha || error("Frozen coordinates digest differs")
     spec = JSON.parsefile(spec_path)
+    series = get(spec,"operator",nothing)=="SERIES_V1"
+    !series || spec["policy"]=="SERIES_PSD" || error("unsupported original replay policy")
     built = build_prepared_d24(case_path,case_sha,inputs,bridge,
-        spec["target"],spec["build_alpha"],spec["integer"];scenario=spec["scenario"])
+        spec["target"],spec["build_alpha"],spec["integer"];scenario=spec["scenario"],series,bplus_core=series)
     built.profile==spec["profile_sha256"] && built.source_hashes==spec["source_hashes"] ||
         error("Original replay target differs")
     delta = hasproperty(built,:scenario_delta) ? built.scenario_delta["delta_sha256"] : nothing
@@ -24,7 +26,12 @@ function main(args)
         error("Rebuilt original variable mapping differs")
     point = RegisteredD24Replay.read_point(point_path,built.pm.model)
     result = RegisteredD24Replay.audit(built.pm.model,point)
-    spectral = RegisteredD24Replay.spectral_replay(built,point)
+    raw = series ? JSON.parsefile(case_path) : nothing
+    passive_operator = series ? t -> FP.PaperADiagnostics.series_incidence(raw,t) : nothing
+    spectral = RegisteredD24Replay.spectral_replay(built,point;passive_operator)
+    vector = series && built.target=="M0-ALL" ?
+        RegisteredD24Replay.series_vector_replay(built,point,raw,FP.PaperADiagnostics.series_incidence) :
+        NamedTuple[]
     parent = realpath(dirname(abspath(output)))
     Sys.iswindows() && startswith(uppercase(replace(parent,'\\'=>'/')),"E:/") ||
         error("Replay output must resolve to E:")
@@ -34,6 +41,8 @@ function main(args)
     CSV.write(residual_path,result.rows)
     spectrum_path = joinpath(out,"original_spectral_residuals.csv")
     isempty(spectral) || CSV.write(spectrum_path,spectral)
+    vector_path = joinpath(out,"original_m0_vector_diagnostics.csv")
+    isempty(vector) || CSV.write(vector_path,vector)
     receipt = Dict("scope"=>"ORIGINAL_JUMP_COORDINATE_REPLAY",
         "status"=>result.passes && all(x->x.passes,spectral) ? "NUMERICAL_ROW_CHECK_PASSED" : "NUMERICAL_ROW_CHECK_FAILED",
         "optimizer_called"=>false,"point_sha256"=>point_sha,"case_sha256"=>case_sha,
@@ -41,6 +50,8 @@ function main(args)
         "position_spec_sha256"=>spec_sha,"coordinate_map_sha256"=>coords_sha,
         "residual_sha256"=>bytes2hex(sha256(read(residual_path))),
         "spectral_residual_sha256"=>isempty(spectral) ? nothing : bytes2hex(sha256(read(spectrum_path))),
+        "original_vector_diagnostic_sha256"=>isempty(vector) ? nothing : bytes2hex(sha256(read(vector_path))),
+        "original_vector_acceptance"=>isempty(vector) ? nothing : "INDEPENDENT_REVIEW_PENDING",
         "original_objective"=>result.objective,"rows"=>length(result.rows))
     open(io->JSON.print(io,receipt,2),joinpath(out,"replay_receipt.json"),"w")
 end
