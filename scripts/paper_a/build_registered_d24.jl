@@ -14,7 +14,7 @@ end
 
 """Read a separately verified prepared slice using its recorded raw-byte digest."""
 function build_prepared_d24(case_path, expected_case_sha, native_csv_dir, cost_bridge, target, alpha, integer;
-                            scenario="nominal", series=false, anchor=nothing)
+                            scenario="nominal", series=false, anchor=nothing, bplus_core=false)
     bytes = read(case_path)
     bytes2hex(sha256(bytes)) == expected_case_sha || error("prepared D24 case SHA-256 mismatch")
     data = JSON.parse(String(bytes);dicttype=Dict{String,Any})
@@ -23,17 +23,23 @@ function build_prepared_d24(case_path, expected_case_sha, native_csv_dir, cost_b
     input = RegisteredD24Renewables.load_inputs(native_csv_dir,cost_bridge,chronology)
     anchor===nothing || (anchor isa FP.SeriesIslandAnchor && anchor.case_sha256==expected_case_sha) ||
         error("SERIES_ANCHOR prepared case identity mismatch")
-    return _build_d24_variant(data,chronology,input,target,alpha,integer;scenario,series,anchor)
+    return _build_d24_variant(data,chronology,input,target,alpha,integer;scenario,series,anchor,bplus_core)
 end
 # Internal entry point for batches prepared once by the authenticated parent reader.
-function _build_d24_variant(common, chronology, input, target, alpha, integer; scenario="nominal", series=false, anchor=nothing)
+function _build_d24_variant(common, chronology, input, target, alpha, integer;
+                            scenario="nominal", series=false, anchor=nothing, bplus_core=false)
     (target in ("BASE","LOCAL","G0","G1","G2") || (series && target in ("M0-ALL","L-COL"))) ||
         error("unregistered D24 target")
-    !series || (scenario=="nominal" && alpha==1) || error("SERIES_V1 requires nominal D24 A1")
+    if bplus_core
+        series && scenario=="nominal" && alpha==2 && anchor===nothing &&
+            target in ("LOCAL","G0","M0-ALL") || error("invalid B+ D24 A2 core route")
+    else
+        !series || (scenario=="nominal" && alpha==1) || error("SERIES_V1 requires nominal D24 A1")
+    end
     anchor===nothing || (series && target in ("LOCAL","L-COL")) ||
         error("SERIES_ANCHOR requires the selected LOCAL domain comparison")
     target!="L-COL" || anchor!==nothing || error("L-COL requires a qualified anchor")
-    alpha in (1,2,3) && (!integer || alpha==1) && (target!="BASE" || alpha==1) ||
+    alpha in (1,2,3) && (!integer || alpha==1 || bplus_core) && (target!="BASE" || alpha==1) ||
         error("unregistered D24 threshold or domain")
     scenario=="incremental_nameplate" && error("BLOCKED_MISSING_CONNECTION_EVIDENCE")
     scenario=="nominal" ||
