@@ -4,6 +4,7 @@ import JSON
 import JuMP
 import Mosek
 import MosekTools
+import Gurobi
 using SHA
 
 const MOI = JuMP.MOI
@@ -16,9 +17,20 @@ function optional(f)
         end
         return (;value,reason=nothing)
     catch e
+        # Gurobi.jl 1.9.3 surfaces native DATA_NOT_AVAILABLE as an ErrorException.
+        if e isa ErrorException && startswith(e.msg,"Gurobi Error 10005:")
+            return (;value=nothing,reason="GUROBI_DATA_NOT_AVAILABLE")
+        end
         e isa Union{MOI.UnsupportedAttribute,MOI.GetAttributeNotAllowed,MOI.ResultIndexBoundsError} || rethrow()
         return (;value=nothing,reason=string(nameof(typeof(e))))
     end
+end
+
+function native_relative_gap(backend,integer,solver_measure)
+    if backend isa Gurobi.Optimizer && !integer
+        return (;value=nothing,reason="MIP_GAP_NOT_APPLICABLE")
+    end
+    return solver_measure(() -> MOI.get(backend,MOI.RelativeGap()))
 end
 
 serializable(x::AbstractMatrix) = [serializable(collect(row)) for row in eachrow(x)]
@@ -166,7 +178,7 @@ function capture!(directory,model;integer,attempt_id,route,objective_divisor,ide
         "native_node_count"=>integer ? solver_measure(() -> MOI.get(backend,MOI.NodeCount())) :
             (;value=nothing,reason="CONTINUOUS_ROUTE"),
         "native_objective_bound"=>solver_measure(() -> MOI.get(backend,MOI.ObjectiveBound())),
-        "native_relative_gap"=>solver_measure(() -> MOI.get(backend,MOI.RelativeGap())),
+        "native_relative_gap"=>native_relative_gap(backend,integer,solver_measure),
         "native_result_count"=>JuMP.result_count(model),"results"=>Any[],
         "dual_scope"=>"AS_RETURNED_BY_NATIVE_MOI_SOLVED_OBJECTIVE_SCALE",
         "no_result_dual_reason"=>integer ? "MIXED_INTEGER_NO_GLOBAL_MULTIPLIERS" : "NO_DUAL_RESULT")

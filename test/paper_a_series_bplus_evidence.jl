@@ -64,6 +64,20 @@ include(joinpath(@__DIR__,"..","scripts","paper_a","SeriesBPlusResultEvidence.jl
     end
 end
 
+@testset "Gurobi LP optional attributes without optimization" begin
+    witness=SeriesBPlusResultEvidence
+    backend=witness.Gurobi.Optimizer()
+    model=direct_model(backend)
+    @variable(model,x>=0)
+    @objective(model,Min,x)
+    @test termination_status(model)==MOI.OPTIMIZE_NOT_CALLED
+    gap=witness.native_relative_gap(backend,false,_ -> error("LP must not query MIPGap"))
+    @test gap==(;value=nothing,reason="MIP_GAP_NOT_APPLICABLE")
+    failed=witness.optional(() -> throw(ErrorException("Gurobi Error 10005: Unable to retrieve attribute ObjBound")))
+    @test failed==(;value=nothing,reason="GUROBI_DATA_NOT_AVAILABLE")
+    @test_throws ErrorException witness.optional(() -> throw(ErrorException("Gurobi Error 10001: out of memory")))
+end
+
 @testset "MOSEK native task row with PSD present, without optimization" begin
     witness=SeriesBPlusResultEvidence
     model=Model(witness.MosekTools.Optimizer)
