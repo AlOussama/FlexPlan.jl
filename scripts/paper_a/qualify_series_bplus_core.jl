@@ -20,6 +20,8 @@ function bplus_reference_options(path, domain, target)
     # Reading this receipt does not reuse an old execution ID or reservation.
     reference = if target=="M0-ALL"
         domain=="C" ? "D24-C-BASE" : "D24-I-G0-A1"
+    elseif target=="L-GERSH"
+        "D24-$domain-G1-A1"
     else
         "D24-$domain-$target-A1"
     end
@@ -32,6 +34,24 @@ end
 
 function verify_bplus_threshold(built;certificate_rows=NamedTuple[])
     pm = built.pm
+    if built.target=="L-GERSH"
+        certificates = pm.ext[:paper_a_certificates]
+        sort!(collect(keys(certificates))) == collect(1:24) || error("incomplete L-GERSH hours")
+        for nw in 1:24
+            certificate = certificates[nw]
+            certificate.kind=="L-GERSH" && length(certificate.rows)==71 ||
+                error("incomplete L-GERSH focal or background rows")
+            for (i,row) in enumerate(certificate.rows)
+                object = JuMP.constraint_object(row)
+                terms,constant = G3Readback.coefficients(object.func,column_id)
+                iszero(constant) || error("L-GERSH configured row constant was not normalized")
+                coefficients = [[column,value] for (column,value) in sort!(collect(terms);by=first)]
+                push!(certificate_rows,(;hour=nw,role=i<=37 ? "focal" : "background",index=i,
+                    coefficients,lower=object.set.lower))
+            end
+        end
+        return length(certificate_rows)
+    end
     if built.target in ("G1","G2")
         for nw in 1:24
             x = FP._paper_a_online_expressions!(pm,nw)
@@ -105,9 +125,9 @@ function verify_bplus_threshold(built;certificate_rows=NamedTuple[])
     return total
 end
 
-function qualify_bplus_core(config, domain, target, out, settings_path=nothing)
+function qualify_bplus_core(config, domain, target, out, settings_path=nothing, local_reference_path=nothing)
     domain in ("C","I") || error("expected decision domain C or I")
-    target in ("LOCAL","G0","M0-ALL","G1","G2") || error("unknown nominated B+ D24 target")
+    target in ("LOCAL","G0","M0-ALL","G1","G2","L-GERSH") || error("unknown nominated B+ D24 target")
     out = realpath(out)
     startswith(uppercase(replace(out,'\\'=>'/')),"E:/") || error("evidence belongs on E:")
     diskstat(out).available >= 8 * 2^30 || error("insufficient E: headroom")
@@ -123,7 +143,7 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing)
     build_end_utc=nothing
     try
         built = build_prepared_d24(config["case"],BPLUS_CASE_SHA,config["native_csv_dir"],
-            config["cost_bridge"],target,2,domain=="I";series=true,bplus_core=true)
+            config["cost_bridge"],target,2,domain=="I";series=true,bplus_core=true,local_reference_path)
         build_end_utc=string(now(UTC))*"Z"
         excluded_rows = target=="G1" ? [row for nw in FP.nw_ids(built.pm)
             for row in values(PM.con(built.pm,nw,:gscr_gershgorin_sufficient))] : ()
@@ -132,6 +152,9 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing)
             error("operational constraints, original domains or objective differ from BASE")
         report["operational_identity"] = canonical
         report["anchor"] = verify_policy_rows(built,nothing,nothing)
+        if target=="L-GERSH"
+            report["local_reference_sha256"] = native_sha(local_reference_path)
+        end
         certificate_rows=NamedTuple[]
         report["threshold_checks"] = verify_bplus_threshold(built;certificate_rows)
         if !isempty(certificate_rows)
@@ -171,7 +194,7 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing)
 end
 
 if abspath(PROGRAM_FILE)==@__FILE__
-    length(ARGS) in (4,5) ||
-        error("Usage: qualify_series_bplus_core.jl FROZEN_S2_INPUT_CONFIG C|I TARGET E_OUTPUT [FROZEN_SETTINGS_REFERENCE]")
+    length(ARGS) in (4,5,6) ||
+        error("Usage: qualify_series_bplus_core.jl FROZEN_S2_INPUT_CONFIG C|I TARGET E_OUTPUT [FROZEN_SETTINGS_REFERENCE] [LOCAL_FIXED_REFERENCE]")
     qualify_bplus_core(JSON.parsefile(ARGS[1]),ARGS[2:end]...)
 end

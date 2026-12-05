@@ -12,9 +12,50 @@ function build_registered_d24(parent_path, native_csv_dir, cost_bridge, target, 
     return _build_d24_variant(data,chronology,input,target,alpha,integer)
 end
 
+const BPLUS_D24_LOCAL_REFERENCE_SHA = "91f1244d7e2f7909677f8ab4c9b79b8f2004372dffd2c487535945871bb1588f"
+const BPLUS_D24_LOCAL_REFERENCE_ACCEPTANCE_SHA = "c3fac1af23a1c82862b463d9cd30c40f43968ba0c9acfd59d25762a4e8f4fbb9"
+
+function registered_d24_local_reference(path, case_sha, data)
+    bytes = read(path)
+    bytes2hex(sha256(bytes)) == BPLUS_D24_LOCAL_REFERENCE_SHA ||
+        error("L-GERSH requires the independently qualified fixed reference")
+    acceptance = read(joinpath(dirname(path),"independent_reference_receipt.json"))
+    bytes2hex(sha256(acceptance)) == BPLUS_D24_LOCAL_REFERENCE_ACCEPTANCE_SHA ||
+        error("L-GERSH independent reference acceptance differs")
+    review = JSON.parse(String(acceptance))["L_GERSH"]
+    review["verdict"]=="REFERENCE_QUALIFIED_ONLY" &&
+        review["approved_candidate_sha256"]==BPLUS_D24_LOCAL_REFERENCE_SHA ||
+        error("L-GERSH reference scope was not independently qualified")
+    record = JSON.parse(String(bytes))
+    record["case_sha256"] == case_sha && record["operator"] == "SERIES_V1" &&
+        record["policy"] == "SERIES_PSD" && record["alpha_ref"] == 2 ||
+        error("L-GERSH reference scope differs")
+    regions = String.(record["region_order"])
+    regions == FP._paper_a_full37(data)["g2_bus_order"] || error("L-GERSH reference bus order differs")
+    roster = Dict(r=>i for (i,r) in enumerate(regions))
+    directions = zeros(Float64,length(regions),length(regions))
+    vectors = record["vectors"]
+    [v["focal"] for v in vectors] == regions || error("L-GERSH focal roster differs")
+    for (i,direction) in enumerate(vectors)
+        support = [roster[name] for name in direction["support"]]
+        length(unique(support)) == length(support) && length(direction["r"]) == length(support) &&
+            all(r->isfinite(r) && r>0,direction["r"]) ||
+            error("invalid L-GERSH fixed direction")
+        directions[support,i] .= direction["r"]
+    end
+    rows = record["full_row_compression"]
+    parse_row(row) = parse(BigInt,row["rational_numerator"]) // parse(BigInt,row["rational_denominator"])
+    focal = Rational{BigInt}[parse_row(row) for row in rows["focal"]]
+    background = Union{Nothing,Rational{BigInt}}[
+        row===nothing ? nothing : parse_row(row) for row in rows["background"]]
+    length(focal) == length(background) == length(regions) || error("L-GERSH row roster differs")
+    return FP.FixedLocalScalingGSCR(regions,directions,focal,background,BPLUS_D24_LOCAL_REFERENCE_SHA)
+end
+
 """Read a separately verified prepared slice using its recorded raw-byte digest."""
 function build_prepared_d24(case_path, expected_case_sha, native_csv_dir, cost_bridge, target, alpha, integer;
-                            scenario="nominal", series=false, anchor=nothing, bplus_core=false)
+                            scenario="nominal", series=false, anchor=nothing, bplus_core=false,
+                            local_reference_path=nothing)
     bytes = read(case_path)
     bytes2hex(sha256(bytes)) == expected_case_sha || error("prepared D24 case SHA-256 mismatch")
     data = JSON.parse(String(bytes);dicttype=Dict{String,Any})
@@ -23,22 +64,33 @@ function build_prepared_d24(case_path, expected_case_sha, native_csv_dir, cost_b
     input = RegisteredD24Renewables.load_inputs(native_csv_dir,cost_bridge,chronology)
     anchor===nothing || (anchor isa FP.SeriesIslandAnchor && anchor.case_sha256==expected_case_sha) ||
         error("SERIES_ANCHOR prepared case identity mismatch")
-    return _build_d24_variant(data,chronology,input,target,alpha,integer;scenario,series,anchor,bplus_core)
+    (target=="L-GERSH") == !isnothing(local_reference_path) ||
+        error("L-GERSH requires its fixed reference path")
+    local_reference = isnothing(local_reference_path) ? nothing :
+        registered_d24_local_reference(local_reference_path,expected_case_sha,data)
+    return _build_d24_variant(data,chronology,input,target,alpha,integer;scenario,series,anchor,bplus_core,
+        local_reference)
 end
 # Internal entry point for batches prepared once by the authenticated parent reader.
 function _build_d24_variant(common, chronology, input, target, alpha, integer;
-                            scenario="nominal", series=false, anchor=nothing, bplus_core=false)
-    (target in ("BASE","LOCAL","G0","G1","G2") || (series && target in ("M0-ALL","L-COL"))) ||
+                            scenario="nominal", series=false, anchor=nothing, bplus_core=false,
+                            local_reference=nothing)
+    (target in ("BASE","LOCAL","G0","G1","G2") || (series && target in ("M0-ALL","L-COL","L-GERSH"))) ||
         error("unregistered D24 target")
     if bplus_core
         series && scenario=="nominal" && alpha==2 && anchor===nothing &&
-            target in ("LOCAL","G0","M0-ALL","G1","G2") || error("invalid B+ D24 A2 route")
+            target in ("LOCAL","G0","M0-ALL","G1","G2","L-GERSH") || error("invalid B+ D24 A2 route")
     else
         !series || (scenario=="nominal" && alpha==1) || error("SERIES_V1 requires nominal D24 A1")
     end
     anchor===nothing || (series && target in ("LOCAL","L-COL")) ||
         error("SERIES_ANCHOR requires the selected LOCAL domain comparison")
     target!="L-COL" || anchor!==nothing || error("L-COL requires a qualified anchor")
+    if target=="L-GERSH"
+        bplus_core && local_reference isa FP.FixedLocalScalingGSCR &&
+            local_reference.provenance==BPLUS_D24_LOCAL_REFERENCE_SHA ||
+            error("L-GERSH requires the admitted B+ reference")
+    end
     alpha in (1,2,3) && (!integer || alpha==1 || bplus_core) && (target!="BASE" || alpha==1) ||
         error("unregistered D24 threshold or domain")
     scenario=="incremental_nameplate" && error("BLOCKED_MISSING_CONNECTION_EVIDENCE")
@@ -68,6 +120,9 @@ function _build_d24_variant(common, chronology, input, target, alpha, integer;
         FP.SeriesVectorGSCR(integer)
     elseif target=="L-COL"
         FP.SeriesColumnGSCR()
+    elseif target=="L-GERSH"
+        spec["local_fixed_reference_sha256"] = local_reference.provenance
+        local_reference
     else
         FP.FixedScalingGSCR(spec["g2_r"];provenance=spec["g2_r_sha256"])
     end

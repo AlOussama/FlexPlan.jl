@@ -16,12 +16,14 @@ const BPLUS_CORE_TARGETS = Dict(
     "P-Q70-D24-DCP-C-G2-A2-PSD" => ("C","G2","gurobi",1800),
     "P-Q70-D24-DCP-I-G1-A2-PSD" => ("I","G1","gurobi",7200),
     "P-Q70-D24-DCP-I-G2-A2-PSD" => ("I","G2","gurobi",7200),
+    "P-Q70-D24-DCP-C-L-GERSH-A2-PSD" => ("C","L-GERSH","gurobi",1800),
+    "P-Q70-D24-DCP-I-L-GERSH-A2-PSD" => ("I","L-GERSH","gurobi",7200),
 )
 const BPLUS_IMPLEMENTED_WAVE_CAPS=Dict("A1"=>5400,"A2"=>21600,"B1"=>36000)
 
 function bplus_stage(position)
     domain,target,_,_=BPLUS_CORE_TARGETS[position]
-    target in ("G1","G2") && return "B1"
+    target in ("G1","G2","L-GERSH") && return "B1"
     return domain=="C" ? "A1" : "A2"
 end
 
@@ -42,6 +44,10 @@ function bplus_registration(path,digest,position)
         "AFFINE_D_GE_ALPHA_P"
     elseif target=="G2"
         "INHERITED_FIXED_R"
+    elseif target=="L-GERSH"
+        gate["local_reference_sha256"]==BPLUS_D24_LOCAL_REFERENCE_SHA ||
+            error("L-GERSH registration reference differs")
+        "FIXED_TARGET_LOCAL_WEIGHTS"
     elseif target=="M0-ALL"
         domain=="C" ? "MCCORMICK_OUTER_PLUS_QUALIFIED_POINT" : "EXACT_COUNT_BITS"
     else
@@ -189,7 +195,9 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
         source_sha=gate["source_case_sha256"]
         build_start=time_ns()
         build_start_utc = string(now(UTC))*"Z"
-        built=build_prepared_d24(case_path,source_sha,inputs,bridge,target,2,integer;series=true,bplus_core=true)
+        local_reference_path = target=="L-GERSH" ? gate["local_reference_path"] : nothing
+        built=build_prepared_d24(case_path,source_sha,inputs,bridge,target,2,integer;
+            series=true,bplus_core=true,local_reference_path)
         built.profile==gate["profile_sha256"] && built.source_hashes==gate["source_hashes"] ||
             error("profile or data hashes differ from B+ independent registration")
         build_done = time_ns()
@@ -215,6 +223,9 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
         identity = Dict(key=>gate[key] for key in ("native_model_content_sha256","column_map_sha256",
             "profile_sha256","source_case_sha256","consumer_commit"))
         identity["registration_sha256"] = digest
+        if target=="L-GERSH"
+            identity["local_reference_sha256"] = gate["local_reference_sha256"]
+        end
         native_json(joinpath(attempt,"attempt.json"),Dict(
             "candidate_id"=>position,"wave"=>gate["stage"],"limit_s"=>seconds,"registration_sha256"=>digest,
             "solver_library_sha256"=>gate["solver_library_sha256"],

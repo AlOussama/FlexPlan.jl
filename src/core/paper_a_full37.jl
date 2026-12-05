@@ -262,7 +262,7 @@ function _paper_a_validate_full37(data,binding)
     v isa AbstractDict && get(v,"battery_mode",nothing) in ("GFL_ONLY","GFM_ONLY","MIXED") &&
         (get(v,"formulation",nothing) in ("G0","G1","G2","G3") ||
          (day24 && v["formulation"] in ("BASE","LOCAL")) ||
-         (day24 && _paper_a_series(data) && v["formulation"] in ("M0-ALL","L-COL")) ||
+         (day24 && _paper_a_series(data) && v["formulation"] in ("M0-ALL","L-COL","L-GERSH")) ||
          (week168 && v["formulation"] in ("M1","M2") && _paper_a_sha256_string(get(spec,"strength_register_sha256",nothing)))) &&
         PaperARegional.number(v,"alpha") in (day24 ? (1,2,3) : (0.5,1,2)) &&
         (!day24 || (v["hours"]==24 && v["battery_mode"]=="MIXED" &&
@@ -271,6 +271,10 @@ function _paper_a_validate_full37(data,binding)
         (v["battery_mode"]!="GFL_ONLY" || iszero(v["bess_gfm_premium"])) &&
         (day24 || week168 || get(v,"hours",nothing)==8760) && get(spec,"variant_sha256",nothing)==_paper_a_full37_variant_digest(v) ||
         throw(ArgumentError("Full37 variant identity or owner scenario mismatch"))
+    if v["formulation"]=="L-GERSH"
+        v["alpha"]==2 && _paper_a_sha256_string(get(spec,"local_fixed_reference_sha256",nothing)) ||
+            throw(ArgumentError("L-GERSH requires the qualified A2 reference"))
+    end
     synthetic || (data["paper_a_extension"]["dataset_kind"]=="full37_frozen_study" &&
         length(snapshots)==(day24 ? 24 : week168 ? 168 : 8760) && data["baseMVA"]==100) ||
         throw(ArgumentError("Full37 chronology and 100 MVA case base differ"))
@@ -450,6 +454,7 @@ function _paper_a_validate_full37_template(pm,template)
         f isa InverseBoundGSCR ? "M1" : f isa InteractionGSCR ? "M2" :
         _paper_a_series(pm.data) && f isa SeriesVectorGSCR ? "M0-ALL" :
         _paper_a_series(pm.data) && f isa SeriesColumnGSCR ? "L-COL" :
+        _paper_a_series(pm.data) && f isa FixedLocalScalingGSCR ? "L-GERSH" :
         _paper_a_registered_d24(pm.data) && f isa LocalRankOneGSCR ? "LOCAL" :
         _paper_a_registered_d24(pm.data) && f isa NoGSCR ? "BASE" : nothing
     id==spec["variant"]["formulation"] || throw(ArgumentError("Full37 template formulation mismatch"))
@@ -457,6 +462,9 @@ function _paper_a_validate_full37_template(pm,template)
     if id=="G2"
         f.r==get(spec,"g2_r",nothing) && f.provenance==get(spec,"g2_r_sha256",nothing) ||
             throw(ArgumentError("Full37 G2 template must use the bound ordered vector and provenance"))
+    elseif id=="L-GERSH"
+        f.provenance==spec["local_fixed_reference_sha256"] ||
+            throw(ArgumentError("Full37 L-GERSH fixed reference differs from the case profile"))
     elseif id in ("M1","M2")
         _paper_a_kw08(pm.data) && f.provenance==spec["strength_register_sha256"] &&
             _paper_a_week_parameter_digest(pm.data,f)==get(spec,"strength_parameters_sha256",nothing) ||

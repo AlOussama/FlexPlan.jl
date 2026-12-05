@@ -50,6 +50,62 @@ struct FixedScalingGSCR <: AbstractPaperAFormulation
         new(Float64.(r),String(provenance))
     end
 end
+struct FixedLocalScalingGSCR <: AbstractPaperAFormulation
+    regions::Vector{String}
+    directions::Matrix{Float64}
+    focal::Vector{Rational{BigInt}}
+    background::Vector{Union{Nothing,Rational{BigInt}}}
+    provenance::String
+end
+
+function _paper_a_fixed_local_rows!(model, B, M, formulation::FixedLocalScalingGSCR)
+    n = length(formulation.regions)
+    directions = Rational{BigInt}.(formulation.directions)
+    passive = fill(big(0)//big(1), n, n)
+    for i in 1:n, j in i+1:n
+        left = JuMP.AffExpr(0.0) + B[i,j]
+        right = JuMP.AffExpr(0.0) + B[j,i]
+        isempty(left.terms) && isfinite(left.constant) && left.constant <= 0 &&
+            JuMP.isequal_canonical(left,right) ||
+            throw(ArgumentError("L-GERSH requires fixed symmetric Z offdiagonals"))
+        passive[i,j] = passive[j,i] = Rational{BigInt}(left.constant)
+    end
+    focal = fill(big(0)//big(1), n)
+    background = Union{Nothing,Rational{BigInt}}[nothing for _ in 1:n]
+    for i in 1:n
+        support = findall(>(0), view(directions,:,i))
+        i in support || throw(ArgumentError("L-GERSH focal direction lacks positive support"))
+        for j in support
+            threshold = sum(-passive[j,k]*directions[k,i] for k in support) / directions[j,i]
+            if j == i
+                focal[i] = threshold
+            else
+                previous = background[j]
+                background[j] = isnothing(previous) ? threshold : max(previous,threshold)
+            end
+        end
+    end
+    focal == formulation.focal && background == formulation.background ||
+        throw(ArgumentError("L-GERSH thresholds differ from the qualified reference"))
+
+    function append_row!(rows, affine, threshold)
+        expression = JuMP.AffExpr(0.0) + affine
+        # Round after removing the compiled passive constant so the native row is conservative.
+        lower = Float64(threshold - Rational{BigInt}(expression.constant),RoundUp)
+        isfinite(lower) || throw(ArgumentError("nonfinite L-GERSH row"))
+        expression.constant = 0.0
+        push!(rows, JuMP.@constraint(model,expression >= lower))
+    end
+    rows = JuMP.ConstraintRef[]
+    for i in 1:n
+        append_row!(rows,M[i,i],focal[i])
+    end
+    for j in 1:n
+        isnothing(background[j]) || append_row!(rows,B[j,j],background[j])
+    end
+    return (kind="L-GERSH",rows=rows)
+end
+
 struct InverseBoundGSCR <: AbstractPaperAFormulation
     Bmin::Matrix{Float64}
     provenance::String
@@ -77,6 +133,17 @@ function _validate_paper_a_formulation(pm,f)
         isfinite(alpha) && alpha>=0 || throw(ArgumentError("fixed nonnegative alpha required"))
         PaperARegional.symmetric_z(r.B0)
         f isa FixedScalingGSCR && length(f.r)!=n && throw(DimensionMismatch("G2 region order"))
+        if f isa FixedLocalScalingGSCR
+            f.regions == r.regions && size(f.directions) == (n,n) ||
+                throw(DimensionMismatch("L-GERSH region order"))
+            region_index = Dict(region=>i for (i,region) in enumerate(r.regions))
+            for island in r.islands
+                indices = [region_index[r.bus_to_region[bus]] for bus in island]
+                expected_support = Set(indices)
+                all(i -> Set(findall(>(0),view(f.directions,:,i))) == expected_support, indices) ||
+                    throw(ArgumentError("L-GERSH fixed direction support differs from the original AC island"))
+            end
+        end
         if f isa InverseBoundGSCR
             alpha>0 || throw(ArgumentError("M1 requires alpha>0"))
             size(f.Bmin)==(n,n) || throw(DimensionMismatch("M1 region order"))
@@ -182,6 +249,8 @@ function add_paper_a_constraints!(model,B,p,M,f::AbstractPaperAFormulation;alpha
     elseif f isa FixedScalingGSCR
         length(f.r)==n || throw(DimensionMismatch("G2 r"))
         return (kind="G2",rows=[JuMP.@constraint(model,sum(M[i,j]*f.r[j] for j in 1:n)>=0) for i in 1:n])
+    elseif f isa FixedLocalScalingGSCR
+        return _paper_a_fixed_local_rows!(model,B,M,f)
     elseif f isa ExactEdgeSOCGSCR
         # All offdiagonals must be fixed; an exact zero test retains every
         # structural edge without numerical sparsification.
