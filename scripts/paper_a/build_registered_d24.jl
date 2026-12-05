@@ -32,7 +32,7 @@ function _build_d24_variant(common, chronology, input, target, alpha, integer;
         error("unregistered D24 target")
     if bplus_core
         series && scenario=="nominal" && alpha==2 && anchor===nothing &&
-            target in ("LOCAL","G0","M0-ALL") || error("invalid B+ D24 A2 core route")
+            target in ("LOCAL","G0","M0-ALL","G1","G2") || error("invalid B+ D24 A2 route")
     else
         !series || (scenario=="nominal" && alpha==1) || error("SERIES_V1 requires nominal D24 A1")
     end

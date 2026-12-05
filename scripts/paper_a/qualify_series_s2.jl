@@ -4,9 +4,9 @@ using LinearAlgebra
 
 column_id(v) = JuMP.index(v).value
 
-function operational_signature(built, original_count)
+function operational_signature(built, original_count; excluded_rows=())
     model = built.pm.model
-    omitted = Set{JuMP.ConstraintRef}()
+    omitted = Set{JuMP.ConstraintRef}(excluded_rows)
     for certificate in values(get(built.pm.ext,:paper_a_certificates,Dict()))
         for c in (certificate.kind=="LOCAL" ? certificate.blocks : (certificate,))
             hasproperty(c,:rows) && union!(omitted,c.rows)

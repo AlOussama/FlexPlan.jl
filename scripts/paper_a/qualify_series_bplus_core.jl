@@ -24,14 +24,45 @@ function bplus_reference_options(path, domain, target)
         "D24-$domain-$target-A1"
     end
     cell=JSON.parsefile(path)["cells"][reference]
-    solver=domain=="C" && target!="M0-ALL" ? MosekTools.Optimizer : Gurobi.Optimizer
+    solver=domain=="C" && target in ("LOCAL","G0") ? MosekTools.Optimizer : Gurobi.Optimizer
     settings=cell["production_solver_settings"]
     return (;optimizer=JuMP.optimizer_with_attributes(solver,settings...),
         objective_divisor=cell["objective_divisor"],settings_reference_sha256=BPLUS_REFERENCE_SETTINGS_SHA)
 end
 
-function verify_bplus_threshold(built)
+function verify_bplus_threshold(built;certificate_rows=NamedTuple[])
     pm = built.pm
+    if built.target in ("G1","G2")
+        for nw in 1:24
+            x = FP._paper_a_online_expressions!(pm,nw)
+            rows,expected = if built.target=="G1"
+                c = PM.con(pm,nw,:gscr_gershgorin_sufficient)
+                ([c[r] for r in x.regions],x.b_src .- 2 .* x.p_fl)
+            else
+                weights=FP._paper_a_full37(pm.data)["g2_r"]
+                passive=PM.ref(pm,nw,:paper_a_regional).B0
+                any(!iszero(passive[i,j]) && weights[i]!=weights[j]
+                    for j in eachindex(weights) for i in 1:(j-1)) ||
+                    error("G2 weights are constant on every AC component")
+                expressions=[sum(weights[j]*(x.B[i,j]-(i==j ? 2*x.p_fl[i] : 0.0))
+                    for j in eachindex(weights)) for i in eachindex(weights)]
+                (pm.ext[:paper_a_certificates][nw].rows,expressions)
+            end
+            all(JuMP.isequal_canonical(JuMP.constraint_object(row).func -
+                JuMP.constraint_object(row).set.lower, expression)
+                for (row,expression) in zip(rows,expected)) ||
+                error("B+ original-coordinate certificate coefficients differ at $nw")
+            length(rows)==length(expected)==37 || error("incomplete certificate at $nw")
+            for (i,row) in enumerate(rows)
+                object=JuMP.constraint_object(row)
+                terms,constant=G3Readback.coefficients(object.func,column_id)
+                coefficients=[[column,value] for (column,value) in sort!(collect(terms);by=first)]
+                push!(certificate_rows,(;hour=nw,region_index=i,coefficients,
+                    lower=object.set.lower-constant))
+            end
+        end
+        return 24*37
+    end
     certificates = pm.ext[:paper_a_certificates]
     sort!(collect(keys(certificates))) == collect(1:24) || error("incomplete strength hours")
     total = 0
@@ -76,7 +107,7 @@ end
 
 function qualify_bplus_core(config, domain, target, out, settings_path=nothing)
     domain in ("C","I") || error("expected decision domain C or I")
-    target in ("LOCAL","G0","M0-ALL") || error("expected LOCAL, G0 or M0-ALL")
+    target in ("LOCAL","G0","M0-ALL","G1","G2") || error("unknown nominated B+ D24 target")
     out = realpath(out)
     startswith(uppercase(replace(out,'\\'=>'/')),"E:/") || error("evidence belongs on E:")
     diskstat(out).available >= 8 * 2^30 || error("insufficient E: headroom")
@@ -94,12 +125,22 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing)
         built = build_prepared_d24(config["case"],BPLUS_CASE_SHA,config["native_csv_dir"],
             config["cost_bridge"],target,2,domain=="I";series=true,bplus_core=true)
         build_end_utc=string(now(UTC))*"Z"
-        canonical = operational_signature(built,BPLUS_BASE_COLUMNS)
+        excluded_rows = target=="G1" ? [row for nw in FP.nw_ids(built.pm)
+            for row in values(PM.con(built.pm,nw,:gscr_gershgorin_sufficient))] : ()
+        canonical = operational_signature(built,BPLUS_BASE_COLUMNS;excluded_rows)
         canonical.count==58827 && canonical.sha256==BPLUS_BASE_OPERATIONAL[domain] ||
             error("operational constraints, original domains or objective differ from BASE")
         report["operational_identity"] = canonical
         report["anchor"] = verify_policy_rows(built,nothing,nothing)
-        report["threshold_checks"] = verify_bplus_threshold(built)
+        certificate_rows=NamedTuple[]
+        report["threshold_checks"] = verify_bplus_threshold(built;certificate_rows)
+        if !isempty(certificate_rows)
+            path=joinpath(out,"original_certificate_rows.json")
+            native_json(path,Dict("target"=>target,"rows"=>certificate_rows,
+                "g2_ordered_weights_sha256"=>target=="G2" ?
+                    FP._paper_a_full37(built.pm.data)["g2_r_sha256"] : nothing))
+            report["original_certificate_rows_sha256"]=native_sha(path)
+        end
         report["build_check_wall_s"] = (time_ns()-report["build_start_ns"])/1e9
         probe = probe_d24_native!(built,joinpath(out,"native");case_sha256=BPLUS_CASE_SHA,
             optimizer=options.optimizer,objective_divisor=options.objective_divisor)

@@ -12,10 +12,21 @@ const BPLUS_CORE_TARGETS = Dict(
     "P-Q70-D24-DCP-I-LOCAL-A2-PSD-EXACT_COMPLETE_EDGE_SOC" => ("I","LOCAL","gurobi",7200),
     "P-Q70-D24-DCP-I-G0-A2-PSD-EXACT_COMPLETE_EDGE_SOC" => ("I","G0","gurobi",7200),
     "P-Q70-D24-DCP-I-M0-ALL-A2-PSD-EXACT_COUNT_BITS" => ("I","M0-ALL","gurobi",7200),
+    "P-Q70-D24-DCP-C-G1-A2-PSD" => ("C","G1","gurobi",1800),
+    "P-Q70-D24-DCP-C-G2-A2-PSD" => ("C","G2","gurobi",1800),
+    "P-Q70-D24-DCP-I-G1-A2-PSD" => ("I","G1","gurobi",7200),
+    "P-Q70-D24-DCP-I-G2-A2-PSD" => ("I","G2","gurobi",7200),
 )
+const BPLUS_IMPLEMENTED_WAVE_CAPS=Dict("A1"=>5400,"A2"=>21600,"B1"=>36000)
+
+function bplus_stage(position)
+    domain,target,_,_=BPLUS_CORE_TARGETS[position]
+    target in ("G1","G2") && return "B1"
+    return domain=="C" ? "A1" : "A2"
+end
 
 function bplus_registration(path,digest,position)
-    haskey(BPLUS_CORE_TARGETS,position) || error("outside the first B+ core waves")
+    haskey(BPLUS_CORE_TARGETS,position) || error("outside the implemented B+ D24 route set")
     native_sha(path)==digest || error("B+ registration identity differs")
     gate = JSON.parsefile(path)
     gate["authority"]==BPLUS_AUTHORITY && gate["register_blob"]==BPLUS_REGISTER_BLOB &&
@@ -27,12 +38,17 @@ function bplus_registration(path,digest,position)
         gate[string(name)]==expected || error("B+ registration predicate pending: $name")
     end
     domain,target,_,_=BPLUS_CORE_TARGETS[position]
-    route = if target=="M0-ALL"
+    route = if target=="G1"
+        "AFFINE_D_GE_ALPHA_P"
+    elseif target=="G2"
+        "INHERITED_FIXED_R"
+    elseif target=="M0-ALL"
         domain=="C" ? "MCCORMICK_OUTER_PLUS_QUALIFIED_POINT" : "EXACT_COUNT_BITS"
     else
         domain=="C" ? "EXACT_PSD" : "EXACT_COMPLETE_EDGE_SOC"
     end
-    gate["route"]==route || error("B+ registered route differs from the authorized target")
+    gate["route"]==route && gate["stage"]==bplus_stage(position) ||
+        error("B+ registered route or wave differs from the authorized target")
     evidence=gate["evidence"]
     for requirement in ("independent_native_review","independent_result_export_review",
                         "same_family_no_repeat_review","source_rights_and_custody")
@@ -64,9 +80,9 @@ end
 
 function bplus_reservation_budget(ledger,position,seconds,published)
     ispath(joinpath(ledger,position)) && error("B+ attempt already reserved")
-    totals = Dict("C"=>0.0,"I"=>0.0)
+    totals = Dict(stage=>0.0 for stage in keys(BPLUS_IMPLEMENTED_WAVE_CAPS))
     for id in readdir(ledger)
-        d,_,_,cap = BPLUS_CORE_TARGETS[id]
+        _,_,_,cap = BPLUS_CORE_TARGETS[id]
         attempt = joinpath(ledger,id)
         reservation = JSON.parsefile(joinpath(attempt,"attempt.json"))
         reservation["candidate_id"]==id && 0<reservation["limit_s"]<=cap ||
@@ -81,11 +97,11 @@ function bplus_reservation_budget(ledger,position,seconds,published)
             proof["termination_sha256"]==native_sha(joinpath(attempt,"termination.json")) &&
             occursin(r"^[0-9a-f]{40}$",proof["remote_commit"]) ||
             error("earlier B+ attempt lacks verified publication: $id")
-        totals[d] += elapsed
+        totals[bplus_stage(id)] += elapsed
     end
-    domain = BPLUS_CORE_TARGETS[position][1]
-    totals[domain]+seconds <= (domain=="C" ? 5400 : 21600) &&
-        sum(values(totals))+seconds <= 27000 || error("first B+ waves' wall allowance exhausted")
+    stage=bplus_stage(position)
+    totals[stage]+seconds <= BPLUS_IMPLEMENTED_WAVE_CAPS[stage] &&
+        sum(values(totals))+seconds <= 273600 || error("B+ wave or account wall allowance exhausted")
 end
 
 function bplus_disk_state(root)
@@ -112,6 +128,7 @@ function bplus_labels(built)
                 labels[row]=(;hour=nw,family=string(family),key=repr(key))
             end
         end
+        built.target=="G1" && continue
         cert=pm.ext[:paper_a_certificates][nw]
         for (block_id,block) in enumerate(cert.kind=="LOCAL" ? cert.blocks : [cert])
             if hasproperty(block,:psd)
@@ -199,7 +216,7 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
             "profile_sha256","source_case_sha256","consumer_commit"))
         identity["registration_sha256"] = digest
         native_json(joinpath(attempt,"attempt.json"),Dict(
-            "candidate_id"=>position,"limit_s"=>seconds,"registration_sha256"=>digest,
+            "candidate_id"=>position,"wave"=>gate["stage"],"limit_s"=>seconds,"registration_sha256"=>digest,
             "solver_library_sha256"=>gate["solver_library_sha256"],
             "native_receipt_sha256"=>native_sha(joinpath(audit,"native","native_probe_receipt.json")),
             "native_dir"=>joinpath(audit,"native"),"input_and_admission_wall_s"=>(build_start-started)/1e9,
