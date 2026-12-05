@@ -127,6 +127,10 @@ function original_constraint_results(io,model,backend,result;primal_status,dual_
             (;sense="GE",rhs=obj.set.lower,slack=value===nothing ? nothing : value-obj.set.lower)
         elseif obj.set isa MOI.EqualTo
             (;sense="EQ",rhs=obj.set.value,slack=value===nothing ? nothing : value-obj.set.value)
+        elseif obj.set isa MOI.Interval
+            lower=obj.set.lower
+            upper=obj.set.upper
+            (;sense="RANGE",rhs=(;lower,upper),slack=value===nothing ? nothing : min(value-lower,upper-value))
         else
             (;sense=original_set,rhs=nothing,slack=nothing)
         end

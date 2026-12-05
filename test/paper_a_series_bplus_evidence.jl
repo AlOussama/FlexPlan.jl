@@ -15,6 +15,7 @@ include(joinpath(@__DIR__,"..","scripts","paper_a","SeriesBPlusResultEvidence.jl
         model=direct_model(backend)
         @variable(model,x)
         row=@constraint(model,2*x>=1)
+        interval=@constraint(model,0<=2*x<=3)
         cone=@constraint(model,[x,0.0,x] in MOI.PositiveSemidefiniteConeTriangle(2))
         @objective(model,Min,x)
         MOI.set(backend,MOI.TerminationStatus(),has_result ? MOI.OPTIMAL : MOI.TIME_LIMIT)
@@ -32,6 +33,7 @@ include(joinpath(@__DIR__,"..","scripts","paper_a","SeriesBPlusResultEvidence.jl
             if !integer
                 MOI.set(backend,MOI.DualObjectiveValue(),0.5)
                 MOI.set(backend,MOI.ConstraintDual(),index(row),1e-14)
+                MOI.set(backend,MOI.ConstraintDual(),index(interval),0.0)
                 MOI.set(backend,MOI.ConstraintDual(),index(cone),[1.0,0.125,2.0])
             end
         end
@@ -42,16 +44,19 @@ include(joinpath(@__DIR__,"..","scripts","paper_a","SeriesBPlusResultEvidence.jl
         @test summary["native_result_count"] == (has_result ? 1 : 0)
         duals=JSON.parse.(readlines(joinpath(out,"native_constraint_dual.jsonl")))
         if !integer && has_result
-            @test length(duals)==2
+            @test length(duals)==3
             triangle=only(r for r in duals if r["encoding"]=="MOI_TRIANGLE_COLUMN_MAJOR")
             @test triangle["value"]==[1.0,0.125,2.0]
-            @test only(r for r in duals if r["encoding"]=="MOI_NATIVE_ORDER")["value"]==1e-14
+            @test only(r for r in duals if occursin("GreaterThan",r["family"]))["value"]==1e-14
             @test triangle["original_constraint_id"]===nothing
             originals=JSON.parse.(readlines(joinpath(out,"original_constraint_result.jsonl")))
             scalar=only(r for r in originals if r["sense"]=="GE")
             @test scalar["signed_slack"]==0.0
             @test scalar["mapping"]=="EXACT_DIRECT_FUNCTION_AND_SET"
             @test scalar["dual_original_objective_scale"]==1e-14
+            range=only(r for r in originals if r["sense"]=="RANGE")
+            @test range["rhs"]==Dict("lower"=>0.0,"upper"=>3.0)
+            @test range["signed_slack"]==1.0
         else
             @test isempty(duals)
         end
