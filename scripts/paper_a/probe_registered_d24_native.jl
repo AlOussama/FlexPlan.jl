@@ -162,7 +162,7 @@ function verify_explicit_quadratics(model, column, native_rows; coordinate_path=
         end
     end
     coordinate_rows = NamedTuple[]
-    for (ordinal,row) in enumerate(native_rows)
+    for row in native_rows
         linear = Dict(Int(i)=>v for (i,v) in zip(row["linear_columns_zero_based"],row["linear_coefficients"]) if !iszero(v))
         quadratic = Dict(minmax(Int(i),Int(j))=>v for (i,j,v) in
             zip(row["quadratic_i_zero_based"],row["quadratic_j_zero_based"],row["quadratic_coefficients"]) if !iszero(v))
@@ -171,8 +171,8 @@ function verify_explicit_quadratics(model, column, native_rows; coordinate_path=
         original = get(expected,key,nothing)
         isnothing(original) && error("Unmatched explicit native quadratic row")
         if !isnothing(coordinate_path)
-            length(original)==1 || error("LPACC BASE quadratic row has ambiguous original coordinates")
-            push!(coordinate_rows,(;native_quadratic_ordinal=ordinal-1,original_constraint_index=only(original),
+            length(original)==1 || error("LPACC quadratic row has ambiguous original coordinates")
+            push!(coordinate_rows,(;native_quadratic_ordinal=row["index_zero_based"],original_constraint_index=only(original),
                 linear_columns=row["linear_columns_zero_based"],
                 linear_coefficients=row["linear_coefficients"],
                 quadratic_i=row["quadratic_i_zero_based"],quadratic_j=row["quadratic_j_zero_based"],
@@ -248,8 +248,14 @@ function probe_gurobi!(out, model, blocks, opt; explicit_quadratics=false, quadr
     all(get(objective,i-1,0.)==c for (i,c) in enumerate(attributes.obj)) ||
         error("Actual Gurobi objective coefficients differ")
     cone_count = sum(length(c.cones) for c in blocks;init=0)
+    quadratic_rows = take["quadratic_rows"]
+    original_columns = Set(values(mapped_columns))
+    operating_quadratics = explicit_quadratics ? filter(row ->
+        all(in(original_columns),row["linear_columns_zero_based"]) &&
+        all(in(original_columns),row["quadratic_i_zero_based"]) &&
+        all(in(original_columns),row["quadratic_j_zero_based"]),quadratic_rows) : []
     explicit_count = explicit_quadratics ?
-        verify_explicit_quadratics(model,column,take["quadratic_rows"];coordinate_path=quadratic_coordinate_path) : 0
+        verify_explicit_quadratics(model,column,operating_quadratics;coordinate_path=quadratic_coordinate_path) : 0
     extra_rows == 3cone_count && n == length(domains)+length(interval_slacks)+3cone_count &&
         length(take["quadratic_rows"]) == cone_count+explicit_count || error("Unaccounted Gurobi bridge rows or columns")
     for i in 0:n-1
@@ -262,6 +268,15 @@ function probe_gurobi!(out, model, blocks, opt; explicit_quadratics=false, quadr
     record_column_map(joinpath(out,"native_columns.csv"),model,column)
     cone_report = isempty(blocks) ? nothing :
         NativeG3Solver.native_certificate_readback!(out,model,Dict(enumerate(blocks)))
+    if explicit_quadratics && !isempty(blocks)
+        cone_indices = [entry["native_quadratic_row_zero_based"]
+            for entry in cone_report["native_coordinate_ledger"]]
+        operating_indices = Set(row["index_zero_based"] for row in operating_quadratics)
+        length(Set(cone_indices)) == cone_count &&
+            isempty(intersect(operating_indices,cone_indices)) &&
+            union(operating_indices,cone_indices) == Set(row["index_zero_based"] for row in quadratic_rows) ||
+            error("Operating and strength quadratic rows are not an exact native partition")
+    end
     path = joinpath(out,isempty(blocks) ? "native.mps" : "g3_actual_native.mps")
     isempty(blocks) && G3Readback.ok(Gurobi.GRBwrite(native,path))
     reopened = Ref{Ptr{Gurobi.GRBmodel}}()
@@ -344,13 +359,13 @@ function probe_d24_native!(built, output; case_sha256, optimizer=nothing, object
     end
     blocks = strength_blocks(built.pm)
     conic = built.target in ("G0","LOCAL")
-    backend = conic && !built.integer ? :mosek : :gurobi
+    lpacc = hasproperty(built,:pf) && built.pf=="LPACC"
+    backend = conic && !built.integer && !lpacc ? :mosek : :gurobi
     opt = isnothing(optimizer) ? NativeG3Solver.optimizer(;backend) : optimizer
     NativeG3Solver.is_native(opt) && NativeG3Solver.backend_name(opt)==(backend==:mosek ? "MOSEK" : "Gurobi") ||
         error("Native probe optimizer does not support this registered route")
     start = time_ns()
     JuMP.set_optimizer(model,opt)
-    lpacc = hasproperty(built,:pf) && built.pf=="LPACC"
     explicit_quadratics=built.target=="L-COL" || lpacc
     quadratic_coordinate_path=lpacc ? joinpath(out,"original_quadratic_coordinates.json") : nothing
     report = backend == :gurobi ? probe_gurobi!(out,model,conic ? blocks : [],opt;

@@ -10,6 +10,8 @@ const BPLUS_BASE_OPERATIONAL = Dict(
     "I" => "2d670eb14b06dbd070ab1dcdff24b65277b69851707bffdd90fd9484817de169",
 )
 const BPLUS_BASE_COLUMNS = 44851
+const BPLUS_LPACC_BASE_COLUMNS = 63691
+const BPLUS_LPACC_BASE_QC_SHA = "2e4b7e58c8c8684d9470e116ea97cb415882171252c01822ea5c4b9ccde35b04"
 const BPLUS_REFERENCE_SETTINGS_SHA = "55996d26ccda03bb840c44d48783e1771a89b720cf0bd3c674528c8da8975159"
 
 function bplus_reference_options(path, domain, target;pf="DCP")
@@ -19,7 +21,10 @@ function bplus_reference_options(path, domain, target;pf="DCP")
     native_sha(path)==BPLUS_REFERENCE_SETTINGS_SHA || error("historical settings digest mismatch")
     # Reuse the effective settings of the corresponding admitted backend and cell size.
     # Reading this receipt does not reuse an old execution ID or reservation.
-    reference = if target=="M0-ALL"
+    lpacc_edge = pf=="LPACC" && target in ("G0","LOCAL")
+    reference = if lpacc_edge
+        "D24-C-G1-A1"
+    elseif target=="M0-ALL"
         domain=="C" ? "D24-C-BASE" : "D24-I-G0-A1"
     elseif target=="BASE"
         "D24-$domain-BASE"
@@ -29,13 +34,13 @@ function bplus_reference_options(path, domain, target;pf="DCP")
         "D24-$domain-$target-A1"
     end
     cell=JSON.parsefile(path)["cells"][reference]
-    solver=domain=="C" && target in ("LOCAL","G0") ? MosekTools.Optimizer : Gurobi.Optimizer
+    solver=domain=="C" && target in ("LOCAL","G0") && !lpacc_edge ? MosekTools.Optimizer : Gurobi.Optimizer
     settings=copy(cell["production_solver_settings"])
     if pf=="LPACC" && domain=="C"
         settings["QCPDual"]=1
     end
     # Use the largest binary divisor that keeps the smallest D24 cost (365) above the native floor.
-    divisor = pf=="LPACC" && target=="G1" ? 2.0^16 : cell["objective_divisor"]
+    divisor = pf=="LPACC" && domain=="C" && target!="BASE" ? 2.0^16 : cell["objective_divisor"]
     return (;optimizer=JuMP.optimizer_with_attributes(solver,settings...),
         objective_divisor=divisor,settings_reference_sha256=BPLUS_REFERENCE_SETTINGS_SHA)
 end
@@ -113,7 +118,7 @@ function verify_bplus_threshold(built;certificate_rows=NamedTuple[])
         end
         blocks = built.target == "LOCAL" ? cert.blocks : [cert]
         for (focal,block) in enumerate(blocks)
-            actual_diagonal = if built.integer
+            actual_diagonal = if block.kind=="G3"
                 diagonals = copy(block.residue)
                 for (k,(i,j)) in enumerate(block.edges)
                     diagonals[i] += block.q[k,1]
@@ -138,7 +143,7 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
                             pf="DCP", prepared_case_path=config["case"])
     domain in ("C","I") || error("expected decision domain C or I")
     (pf=="DCP" && target in ("LOCAL","G0","M0-ALL","G1","G2","L-GERSH")) ||
-        (pf=="LPACC" && (target=="BASE" || (domain=="C" && target=="G1"))) ||
+        (pf=="LPACC" && (target=="BASE" || (domain=="C" && target in ("G1","G0","LOCAL")))) ||
         error("unknown nominated B+ D24 target")
     out = realpath(out)
     startswith(uppercase(replace(out,'\\'=>'/')),"E:/") || error("evidence belongs on E:")
@@ -163,17 +168,22 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
         build_end_utc=string(now(UTC))*"Z"
         excluded_rows = target=="G1" ? [row for nw in FP.nw_ids(built.pm)
             for row in values(PM.con(built.pm,nw,:gscr_gershgorin_sufficient))] : ()
-        original_count = pf=="DCP" ? BPLUS_BASE_COLUMNS : length(JuMP.all_variables(built.pm.model))
+        original_count = if pf=="DCP"
+            BPLUS_BASE_COLUMNS
+        elseif domain=="C"
+            BPLUS_LPACC_BASE_COLUMNS
+        else
+            length(JuMP.all_variables(built.pm.model))
+        end
         canonical = operational_signature(built,original_count;excluded_rows)
         if pf=="DCP"
             canonical.count==58827 && canonical.sha256==BPLUS_BASE_OPERATIONAL[domain] ||
                 error("operational constraints, original domains or objective differ from BASE")
         else
-            isempty(get(built.pm.ext,:paper_a_certificates,Dict())) &&
-                length(built.expansion.projects)==74 && canonical.count==86859 ||
-                error("LPACC requires the original expansion and scalar operation count")
+            length(built.expansion.projects)==74 || error("LPACC requires the original expansion")
             if domain=="C"
-                canonical.sha256=="4666771eefcdc710811016e8e4c2c3909ae5ce7acb26b4349864502712624007" ||
+                canonical.count==86859 &&
+                    canonical.sha256=="4666771eefcdc710811016e8e4c2c3909ae5ce7acb26b4349864502712624007" ||
                     error("continuous LPACC operating and objective coefficients differ from BASE")
             end
             coordinates=RegisteredD24Evidence.original_coordinates(built)
@@ -198,6 +208,11 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
         report["build_check_wall_s"] = (time_ns()-report["build_start_ns"])/1e9
         probe = probe_d24_native!(built,joinpath(out,"native");case_sha256=case_sha,
             optimizer=options.optimizer,objective_divisor=options.objective_divisor)
+        if pf=="LPACC" && domain=="C"
+            probe.receipt["explicit_quadratic_rows"]==3744 &&
+                probe.receipt["original_quadratic_coordinate_sha256"]==BPLUS_LPACC_BASE_QC_SHA ||
+                error("LPACC operating quadratic rows differ from BASE")
+        end
         report["native_receipt_sha256"] = native_sha(joinpath(out,"native","native_probe_receipt.json"))
         proof_dir=mkdir(joinpath(out,"no_result_export"))
         export_proof=SeriesBPlusResultEvidence.capture!(proof_dir,probe.model;
@@ -227,7 +242,8 @@ end
 if abspath(PROGRAM_FILE)==@__FILE__
     length(ARGS) in (4,5,6) ||
         error("Usage: qualify_series_bplus_core.jl FROZEN_S2_INPUT_CONFIG C|I TARGET E_OUTPUT [FROZEN_SETTINGS_REFERENCE] [LOCAL_FIXED_REFERENCE]")
-    if length(ARGS)==6 && ARGS[3] in ("BASE","G1")
+    if length(ARGS)==6 && ARGS[3] in ("BASE","G1","G0","LOCAL") &&
+            endswith(lowercase(ARGS[6]), "case.json")
         qualify_bplus_core(JSON.parsefile(ARGS[1]),ARGS[2:5]...;pf="LPACC",prepared_case_path=ARGS[6])
     else
         qualify_bplus_core(JSON.parsefile(ARGS[1]),ARGS[2:end]...)

@@ -85,7 +85,7 @@ function _build_d24_variant(common, chronology, input, target, alpha, integer;
         base_ac = target=="BASE" && pf=="LPACC" && !series && alpha==1
         series_a2 = series && alpha==2 &&
             (pf=="DCP" && target in ("LOCAL","G0","M0-ALL","G1","G2","L-GERSH") ||
-             pf=="LPACC" && target=="G1" && !integer)
+             pf=="LPACC" && target in ("G1","G0","LOCAL") && !integer)
         (base_ac || series_a2) && scenario=="nominal" && anchor===nothing ||
             error("invalid B+ D24 target")
     else
@@ -126,7 +126,8 @@ function _build_d24_variant(common, chronology, input, target, alpha, integer;
     if reactive
         spec["registered_d24_powerflow"] = pf
     end
-    route = integer ? FP.ExactEdgeSOCGSCR() : FP.ExactPSDGSCR()
+    edge_strength = integer || (pf=="LPACC" && target in ("G0","LOCAL"))
+    route = edge_strength ? FP.ExactEdgeSOCGSCR() : FP.ExactPSDGSCR()
     formulation = if target=="BASE"
         FP.NoGSCR()
     elseif target=="LOCAL"
@@ -145,7 +146,7 @@ function _build_d24_variant(common, chronology, input, target, alpha, integer;
     else
         FP.FixedScalingGSCR(spec["g2_r"];provenance=spec["g2_r_sha256"])
     end
-    model_formulation = target=="G0" && integer ? "G3" : target
+    model_formulation = target=="G0" && edge_strength ? "G3" : target
     variant = spec["variant"]
     variant["hours"], variant["alpha"], variant["formulation"] = 24, Float64(alpha), model_formulation
     spec["variant_sha256"] = FP._paper_a_full37_variant_digest(variant)
