@@ -22,6 +22,7 @@ const BPLUS_CORE_TARGETS = Dict(
     "P-Q70-D24-LPACC-C-G1-A2-PSD" => ("C","G1","gurobi",1800),
     "P-Q70-D24-LPACC-C-G0-A2-PSD" => ("C","G0","gurobi",1800),
     "P-Q70-D24-LPACC-C-LOCAL-A2-PSD" => ("C","LOCAL","gurobi",1800),
+    "P-Q70-D24-LPACC-C-M0-ALL-A2-PSD" => ("C","M0-ALL","gurobi",1800),
     "P-Q70-D24-LPACC-I-BASE-NA-PSD" => ("I","BASE","gurobi",7200),
 )
 const BPLUS_IMPLEMENTED_WAVE_CAPS=Dict("A1"=>5400,"A2"=>21600,"B1"=>36000,"C1"=>162000)
@@ -54,6 +55,8 @@ function bplus_registration(path,digest,position)
         "LPACC_QCP_AFFINE_D_GE_ALPHA_P"
     elseif target in ("G0","LOCAL") && bplus_powerflow(position)=="LPACC"
         "LPACC_QCP_EXACT_COMPLETE_EDGE_SOC"
+    elseif target=="M0-ALL" && bplus_powerflow(position)=="LPACC"
+        "LPACC_QCP_MCCORMICK_OUTER_PLUS_QUALIFIED_POINT"
     elseif target=="G1"
         "AFFINE_D_GE_ALPHA_P"
     elseif target=="G2"
@@ -107,14 +110,29 @@ function bplus_reservation_budget(ledger,position,seconds,published)
         reservation = JSON.parsefile(joinpath(attempt,"attempt.json"))
         reservation["candidate_id"]==id && 0<reservation["limit_s"]<=cap ||
             error("invalid B+ reservation")
-        # A missing receipt is an unresolved charge and a stop, not an available balance.
-        completed = JSON.parsefile(joinpath(attempt,"termination.json"))
+        terminal = joinpath(attempt,"termination.json")
+        proof = published[id]
+        if !isfile(terminal) && id=="P-Q70-D24-LPACC-C-LOCAL-A2-PSD"
+            receipt = joinpath(attempt,"external_budget_debit.json")
+            debit = JSON.parsefile(receipt)
+            debit["candidate_id"]==id &&
+                debit["kind"]=="OWNER_APPROVED_CONSERVATIVE_PROCESS_WALL_DEBIT" &&
+                debit["solver_wall_s"]===nothing && debit["native_termination"]===nothing &&
+                debit["budget_debit_s"]==2915 &&
+                debit["attempt_sha256"]==native_sha(joinpath(attempt,"attempt.json")) &&
+                proof["external_budget_debit_sha256"]==native_sha(receipt) &&
+                proof["verified_remote_readback"]===true &&
+                occursin(r"^[0-9a-f]{40}$",proof["remote_commit"]) ||
+                error("LOCAL interruption debit is not verified")
+            totals[bplus_stage(id)] += debit["budget_debit_s"]
+            continue
+        end
+        completed = JSON.parsefile(terminal)
         elapsed = completed["optimizer_wall_s"]
         elapsed isa Real && !(elapsed isa Bool) && isfinite(elapsed) && elapsed>=0 ||
             error("invalid B+ measured solver wall")
-        proof=published[id]
         proof["verified_remote_readback"]===true &&
-            proof["termination_sha256"]==native_sha(joinpath(attempt,"termination.json")) &&
+            proof["termination_sha256"]==native_sha(terminal) &&
             occursin(r"^[0-9a-f]{40}$",proof["remote_commit"]) ||
             error("earlier B+ attempt lacks verified publication: $id")
         totals[bplus_stage(id)] += elapsed

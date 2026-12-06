@@ -108,7 +108,8 @@ function verify_bplus_threshold(built;certificate_rows=NamedTuple[])
                 row = JuMP.constraint_object(cert.rows[i])
                 actual = JuMP.AffExpr(row.func.constant - row.set.value)
                 for (v,c) in row.func.terms
-                    column_id(v)<=BPLUS_BASE_COLUMNS && JuMP.add_to_expression!(actual,c,v)
+                    original_count = built.pf=="LPACC" ? BPLUS_LPACC_BASE_COLUMNS : BPLUS_BASE_COLUMNS
+                    column_id(v)<=original_count && JuMP.add_to_expression!(actual,c,v)
                 end
                 JuMP.isequal_canonical(actual,-2*x.p_fl[i]) ||
                     error("M0 original-coordinate threshold mismatch at $nw/$i")
@@ -143,7 +144,7 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
                             pf="DCP", prepared_case_path=config["case"])
     domain in ("C","I") || error("expected decision domain C or I")
     (pf=="DCP" && target in ("LOCAL","G0","M0-ALL","G1","G2","L-GERSH")) ||
-        (pf=="LPACC" && (target=="BASE" || (domain=="C" && target in ("G1","G0","LOCAL")))) ||
+        (pf=="LPACC" && (target=="BASE" || (domain=="C" && target in ("G1","G0","LOCAL","M0-ALL")))) ||
         error("unknown nominated B+ D24 target")
     out = realpath(out)
     startswith(uppercase(replace(out,'\\'=>'/')),"E:/") || error("evidence belongs on E:")
@@ -242,7 +243,7 @@ end
 if abspath(PROGRAM_FILE)==@__FILE__
     length(ARGS) in (4,5,6) ||
         error("Usage: qualify_series_bplus_core.jl FROZEN_S2_INPUT_CONFIG C|I TARGET E_OUTPUT [FROZEN_SETTINGS_REFERENCE] [LOCAL_FIXED_REFERENCE]")
-    if length(ARGS)==6 && ARGS[3] in ("BASE","G1","G0","LOCAL") &&
+    if length(ARGS)==6 && ARGS[3] in ("BASE","G1","G0","LOCAL","M0-ALL") &&
             endswith(lowercase(ARGS[6]), "case.json")
         qualify_bplus_core(JSON.parsefile(ARGS[1]),ARGS[2:5]...;pf="LPACC",prepared_case_path=ARGS[6])
     else
