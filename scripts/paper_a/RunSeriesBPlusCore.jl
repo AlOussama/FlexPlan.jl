@@ -141,7 +141,7 @@ function bplus_labels(built)
                 labels[row]=(;hour=nw,family=string(family),key=repr(key))
             end
         end
-        built.target=="G1" && continue
+        built.target in ("BASE","G1") && continue
         cert=pm.ext[:paper_a_certificates][nw]
         for (block_id,block) in enumerate(cert.kind=="LOCAL" ? cert.blocks : [cert])
             if hasproperty(block,:psd)
