@@ -112,7 +112,8 @@ function bplus_reservation_budget(ledger,position,seconds,published)
             error("invalid B+ reservation")
         terminal = joinpath(attempt,"termination.json")
         proof = published[id]
-        if !isfile(terminal) && id=="P-Q70-D24-LPACC-C-LOCAL-A2-PSD"
+        if id=="P-Q70-D24-LPACC-C-LOCAL-A2-PSD"
+            !isfile(terminal) || error("LOCAL interruption conflicts with a native terminal receipt")
             receipt = joinpath(attempt,"external_budget_debit.json")
             debit = JSON.parsefile(receipt)
             debit["candidate_id"]==id &&
@@ -120,9 +121,10 @@ function bplus_reservation_budget(ledger,position,seconds,published)
                 debit["solver_wall_s"]===nothing && debit["native_termination"]===nothing &&
                 debit["budget_debit_s"]==2915 &&
                 debit["attempt_sha256"]==native_sha(joinpath(attempt,"attempt.json")) &&
-                proof["external_budget_debit_sha256"]==native_sha(receipt) &&
+                proof["external_budget_debit_sha256"]==native_sha(receipt)==
+                    "fb35c12efed02b4d7ff1d00eaf085ddd891f21ac8e933a427a2c7c02d096f86e" &&
                 proof["verified_remote_readback"]===true &&
-                occursin(r"^[0-9a-f]{40}$",proof["remote_commit"]) ||
+                proof["remote_commit"]=="8a70355e02fdacec589ce0a43fb58bbe9647321b" ||
                 error("LOCAL interruption debit is not verified")
             totals[bplus_stage(id)] += debit["budget_debit_s"]
             continue
