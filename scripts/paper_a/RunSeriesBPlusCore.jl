@@ -18,11 +18,16 @@ const BPLUS_CORE_TARGETS = Dict(
     "P-Q70-D24-DCP-I-G2-A2-PSD" => ("I","G2","gurobi",7200),
     "P-Q70-D24-DCP-C-L-GERSH-A2-PSD" => ("C","L-GERSH","gurobi",1800),
     "P-Q70-D24-DCP-I-L-GERSH-A2-PSD" => ("I","L-GERSH","gurobi",7200),
+    "P-Q70-D24-LPACC-C-BASE-NA-PSD" => ("C","BASE","gurobi",1800),
+    "P-Q70-D24-LPACC-I-BASE-NA-PSD" => ("I","BASE","gurobi",7200),
 )
-const BPLUS_IMPLEMENTED_WAVE_CAPS=Dict("A1"=>5400,"A2"=>21600,"B1"=>36000)
+const BPLUS_IMPLEMENTED_WAVE_CAPS=Dict("A1"=>5400,"A2"=>21600,"B1"=>36000,"C1"=>162000)
+
+bplus_powerflow(position) = startswith(position,"P-Q70-D24-LPACC-") ? "LPACC" : "DCP"
 
 function bplus_stage(position)
     domain,target,_,_=BPLUS_CORE_TARGETS[position]
+    bplus_powerflow(position)=="LPACC" && return "C1"
     target in ("G1","G2","L-GERSH") && return "B1"
     return domain=="C" ? "A1" : "A2"
 end
@@ -40,7 +45,9 @@ function bplus_registration(path,digest,position)
         gate[string(name)]==expected || error("B+ registration predicate pending: $name")
     end
     domain,target,_,_=BPLUS_CORE_TARGETS[position]
-    route = if target=="G1"
+    route = if target=="BASE" && bplus_powerflow(position)=="LPACC"
+        "LPACC_EXACT_OPERATING_QCP_NO_STRENGTH"
+    elseif target=="G1"
         "AFFINE_D_GE_ALPHA_P"
     elseif target=="G2"
         "INHERITED_FIXED_R"
@@ -149,6 +156,13 @@ function bplus_labels(built)
         end
     end
     labels[built.expansion.quota_row]=(;hour=nothing,family="renewable_energy_quota",key="overall")
+    for project in built.expansion.projects
+        project.reactive_rows===nothing && continue
+        for (hour,(lower,upper)) in project.reactive_rows
+            labels[lower]=(;hour,family="added_renewable_q_lower",key=project.project.name)
+            labels[upper]=(;hour,family="added_renewable_q_upper",key=project.project.name)
+        end
+    end
     return labels
 end
 
@@ -166,6 +180,8 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
     verify_bplus_execution_sources(gate)
     domain,target,backend,cap = BPLUS_CORE_TARGETS[position]
     integer = domain=="I"
+    pf = bplus_powerflow(position)
+    build_alpha = target=="BASE" ? 1 : 2
     seconds = gate["solver_limit_s"]
     seconds isa Integer && !(seconds isa Bool) && 0<seconds<=cap ||
         error("case limit exceeds the B+ cell")
@@ -196,8 +212,8 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
         build_start=time_ns()
         build_start_utc = string(now(UTC))*"Z"
         local_reference_path = target=="L-GERSH" ? gate["local_reference_path"] : nothing
-        built=build_prepared_d24(case_path,source_sha,inputs,bridge,target,2,integer;
-            series=true,bplus_core=true,local_reference_path)
+        built=build_prepared_d24(case_path,source_sha,inputs,bridge,target,build_alpha,integer;
+            series=target!="BASE",bplus_core=true,local_reference_path,pf)
         built.profile==gate["profile_sha256"] && built.source_hashes==gate["source_hashes"] ||
             error("profile or data hashes differ from B+ independent registration")
         build_done = time_ns()
@@ -237,7 +253,7 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
             "monitor_dir"=>monitor_out,"build_start_utc"=>build_start_utc,"build_end_utc"=>build_end_utc,
             "attach_readback_wall_s"=>(attach_done-build_done)/1e9))
         native_json(joinpath(attempt,"position_spec.json"),merge(identity,Dict(
-            "position_id"=>position,"target"=>target,"build_alpha"=>2,"integer"=>integer,
+            "position_id"=>position,"target"=>target,"build_alpha"=>build_alpha,"integer"=>integer,
             "scenario"=>"nominal","scenario_delta_sha256"=>nothing,"source_hashes"=>built.source_hashes,
             "operator"=>"SERIES_V1","policy"=>"SERIES_PSD","objective_divisor"=>objective_divisor)))
         optimizer_start=time_ns()

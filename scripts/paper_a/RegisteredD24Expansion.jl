@@ -9,7 +9,7 @@ import PowerModels as PM
 The caller must use the authenticated D24 input and the existing grouped UC,
 cyclic storage and DCP builder. This helper does not invoke an optimizer.
 """
-function attach!(pm, input)
+function attach!(pm, input;reactive=false)
     hours = sort!(collect(PM.nw_ids(pm)))
     hours == collect(1:24) || throw(ArgumentError("registered D24 hours required"))
     pm.data["baseMVA"] == 100 || throw(ArgumentError("expected 100 MVA case"))
@@ -34,6 +34,8 @@ function attach!(pm, input)
             upper_bound=project.added_maximum_MW, base_name="added_MW[$name]")
         dispatch = JuMP.@variable(model, [hours], lower_bound=0.0,
             base_name="added_dispatch_pu[$name]")
+        reactive_dispatch = reactive ? JuMP.@variable(model,[hours],base_name="added_dispatch_q_pu[$name]") : nothing
+        reactive_rows = reactive ? Dict{Int,Tuple{JuMP.ConstraintRef,JuMP.ConstraintRef}}() : nothing
         JuMP.add_to_expression!(capital,project.capex_EUR2025_per_MW_year,installed)
         for t in hours
             available = min(project.availability[t],1.0) / base
@@ -46,12 +48,26 @@ function attach!(pm, input)
                 JuMP.normalized_coefficient(balance,PM.var(pm,t,:pg,first(generators))) == -1 ||
                 error("D24 native generation sign differs from incremental dispatch")
             JuMP.set_normalized_coefficient(balance,dispatch[t],-1.0)
+            if reactive
+                q=reactive_dispatch[t]
+                limit=0.4*installed/base
+                lower=JuMP.@constraint(model,q>=-limit)
+                upper=JuMP.@constraint(model,q<=limit)
+                reactive_rows[t]=(lower,upper)
+                q_balance=PM.sol(pm,t,:bus,bus)[:lam_kcl_i]
+                JuMP.constraint_object(q_balance).set isa JuMP.MOI.EqualTo ||
+                    error("D24 reactive dispatch requires an equality nodal balance")
+                isempty(generators) ||
+                    JuMP.normalized_coefficient(q_balance,PM.var(pm,t,:qg,first(generators))) == -1 ||
+                    error("D24 native reactive generation sign differs from incremental dispatch")
+                JuMP.set_normalized_coefficient(q_balance,q,-1.0)
+            end
             region = PM.ref(pm,t,:paper_a_regional).bus_to_region[project.bus]
             JuMP.add_to_expression!(exposure[t][region],available,installed)
             JuMP.add_to_expression!(quota,base,dispatch[t])
             JuMP.add_to_expression!(operating,project.marginal_EUR2025_per_MWh * base,dispatch[t])
         end
-        return (; project, installed, dispatch)
+        return (;project,installed,dispatch,reactive_dispatch,reactive_rows)
     end
     native_carriers = ("onwind","offwind-ac","offwind-dc","solar")
     demand = sum(load["pd"] * base for t in hours for load in values(PM.ref(pm,t,:load)))

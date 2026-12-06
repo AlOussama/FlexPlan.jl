@@ -147,8 +147,8 @@ function native_quadratic_signature(linear, quadratic, lo, hi)
     return (row_signature(linear,lo,hi),sort!(collect(quadratic);by=first))
 end
 
-function verify_explicit_quadratics(model, column, native_rows)
-    expected = Dict{Any,Int}()
+function verify_explicit_quadratics(model, column, native_rows; coordinate_path=nothing)
+    expected = Dict{Any,Vector{Int}}()
     for (F,S) in JuMP.list_of_constraint_types(model)
         F <: JuMP.GenericQuadExpr || continue
         for ref in JuMP.all_constraints(model,F,S)
@@ -158,24 +158,35 @@ function verify_explicit_quadratics(model, column, native_rows)
                 for (c,a,b) in JuMP.quad_terms(object.func) if !iszero(c))
             lo,hi = scalar_bounds(object.set)
             key = native_quadratic_signature(linear,quadratic,lo-constant,hi-constant)
-            expected[key] = get(expected,key,0)+1
+            push!(get!(expected,key,Int[]),JuMP.index(ref).value)
         end
     end
-    for row in native_rows
+    coordinate_rows = NamedTuple[]
+    for (ordinal,row) in enumerate(native_rows)
         linear = Dict(Int(i)=>v for (i,v) in zip(row["linear_columns_zero_based"],row["linear_coefficients"]) if !iszero(v))
         quadratic = Dict(minmax(Int(i),Int(j))=>v for (i,j,v) in
             zip(row["quadratic_i_zero_based"],row["quadratic_j_zero_based"],row["quadratic_coefficients"]) if !iszero(v))
         rhs,sense = row["rhs"],row["sense"]
         key = native_quadratic_signature(linear,quadratic,sense=="<" ? -Inf : rhs,sense==">" ? Inf : rhs)
-        n = get(expected,key,0)
-        n>0 || error("Unmatched explicit native quadratic row")
-        n==1 ? delete!(expected,key) : (expected[key]=n-1)
+        original = get(expected,key,nothing)
+        isnothing(original) && error("Unmatched explicit native quadratic row")
+        if !isnothing(coordinate_path)
+            length(original)==1 || error("LPACC BASE quadratic row has ambiguous original coordinates")
+            push!(coordinate_rows,(;native_quadratic_ordinal=ordinal-1,original_constraint_index=only(original),
+                linear_columns=row["linear_columns_zero_based"],
+                linear_coefficients=row["linear_coefficients"],
+                quadratic_i=row["quadratic_i_zero_based"],quadratic_j=row["quadratic_j_zero_based"],
+                quadratic_coefficients=row["quadratic_coefficients"],rhs,sense))
+        end
+        popfirst!(original)
+        isempty(original) && delete!(expected,key)
     end
     isempty(expected) || error("Missing explicit native quadratic rows")
+    isnothing(coordinate_path) || native_json(coordinate_path,coordinate_rows)
     return length(native_rows)
 end
 
-function probe_gurobi!(out, model, blocks, opt; explicit_quadratics=false)
+function probe_gurobi!(out, model, blocks, opt; explicit_quadratics=false, quadratic_coordinate_path=nothing)
     NativeG3Solver.configure_bridges!(model,opt)
     NativeMOI.Utilities.attach_optimizer(JuMP.backend(model))
     native = JuMP.unsafe_backend(model)
@@ -237,7 +248,8 @@ function probe_gurobi!(out, model, blocks, opt; explicit_quadratics=false)
     all(get(objective,i-1,0.)==c for (i,c) in enumerate(attributes.obj)) ||
         error("Actual Gurobi objective coefficients differ")
     cone_count = sum(length(c.cones) for c in blocks;init=0)
-    explicit_count = explicit_quadratics ? verify_explicit_quadratics(model,column,take["quadratic_rows"]) : 0
+    explicit_count = explicit_quadratics ?
+        verify_explicit_quadratics(model,column,take["quadratic_rows"];coordinate_path=quadratic_coordinate_path) : 0
     extra_rows == 3cone_count && n == length(domains)+length(interval_slacks)+3cone_count &&
         length(take["quadratic_rows"]) == cone_count+explicit_count || error("Unaccounted Gurobi bridge rows or columns")
     for i in 0:n-1
@@ -338,7 +350,11 @@ function probe_d24_native!(built, output; case_sha256, optimizer=nothing, object
         error("Native probe optimizer does not support this registered route")
     start = time_ns()
     JuMP.set_optimizer(model,opt)
-    report = backend == :gurobi ? probe_gurobi!(out,model,conic ? blocks : [],opt;explicit_quadratics=built.target=="L-COL") :
+    lpacc = hasproperty(built,:pf) && built.pf=="LPACC"
+    explicit_quadratics=built.target=="L-COL" || lpacc
+    quadratic_coordinate_path=lpacc ? joinpath(out,"original_quadratic_coordinates.json") : nothing
+    report = backend == :gurobi ? probe_gurobi!(out,model,conic ? blocks : [],opt;
+        explicit_quadratics,quadratic_coordinate_path) :
         probe_mosek!(out,model,blocks)
     native = JuMP.unsafe_backend(model)
     meta = Dict("optimization_performed"=>false,"backend"=>string(backend),
@@ -357,6 +373,16 @@ function probe_d24_native!(built, output; case_sha256, optimizer=nothing, object
     receipt = merge(meta,report)
     receipt["objective_divisor"] = Float64(objective_divisor)
     receipt["objective_conditioning"] = conditioning
+    if lpacc
+        receipt["powerflow"]=built.pf
+        receipt["original_quadratic_coordinate_sha256"]=native_sha(quadratic_coordinate_path)
+        receipt["explicit_quadratic_rows"]==3744 || error("unexpected D24 LPACC cosine and MVA quadratic roster")
+        qcp_class, mip_class = Ref{Cint}(), Ref{Cint}()
+        G3Readback.ok(Gurobi.GRBgetintattr(native,"IsQCP",qcp_class))
+        G3Readback.ok(Gurobi.GRBgetintattr(native,"IsMIP",mip_class))
+        qcp_class[]==1 && mip_class[]==Int(built.integer) || error("native LPACC QCP/domain mismatch")
+        receipt["native_problem_class"] = built.integer ? "MIQCP" : "QCP"
+    end
     artifact = joinpath(out,receipt["native_file"])
     receipt["native_model_content_sha256"] = backend==:mosek ?
         native_mosek_content_sha(artifact) : receipt["native_model_sha256"]

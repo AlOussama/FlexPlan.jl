@@ -1,6 +1,7 @@
 # Solver-free native qualification of one B+ D24 A2 core candidate.
 include("qualify_series_s2.jl")
 include("SeriesBPlusResultEvidence.jl")
+include("RegisteredD24Evidence.jl")
 using Dates: now, UTC
 
 const BPLUS_CASE_SHA = "89d9cab1a8005ba411edfa76ddd5149357caa9dc6ebe63d75001cd92f779c5d3"
@@ -20,6 +21,8 @@ function bplus_reference_options(path, domain, target)
     # Reading this receipt does not reuse an old execution ID or reservation.
     reference = if target=="M0-ALL"
         domain=="C" ? "D24-C-BASE" : "D24-I-G0-A1"
+    elseif target=="BASE"
+        "D24-$domain-BASE"
     elseif target=="L-GERSH"
         "D24-$domain-G1-A1"
     else
@@ -27,13 +30,17 @@ function bplus_reference_options(path, domain, target)
     end
     cell=JSON.parsefile(path)["cells"][reference]
     solver=domain=="C" && target in ("LOCAL","G0") ? MosekTools.Optimizer : Gurobi.Optimizer
-    settings=cell["production_solver_settings"]
+    settings=copy(cell["production_solver_settings"])
+    if target=="BASE" && domain=="C"
+        settings["QCPDual"]=1
+    end
     return (;optimizer=JuMP.optimizer_with_attributes(solver,settings...),
         objective_divisor=cell["objective_divisor"],settings_reference_sha256=BPLUS_REFERENCE_SETTINGS_SHA)
 end
 
 function verify_bplus_threshold(built;certificate_rows=NamedTuple[])
     pm = built.pm
+    built.target=="BASE" && return 0
     if built.target=="L-GERSH"
         certificates = pm.ext[:paper_a_certificates]
         sort!(collect(keys(certificates))) == collect(1:24) || error("incomplete L-GERSH hours")
@@ -125,31 +132,48 @@ function verify_bplus_threshold(built;certificate_rows=NamedTuple[])
     return total
 end
 
-function qualify_bplus_core(config, domain, target, out, settings_path=nothing, local_reference_path=nothing)
+function qualify_bplus_core(config, domain, target, out, settings_path=nothing, local_reference_path=nothing;
+                            pf="DCP", prepared_case_path=config["case"])
     domain in ("C","I") || error("expected decision domain C or I")
-    target in ("LOCAL","G0","M0-ALL","G1","G2","L-GERSH") || error("unknown nominated B+ D24 target")
+    (pf=="DCP" && target in ("LOCAL","G0","M0-ALL","G1","G2","L-GERSH")) ||
+        (pf=="LPACC" && target=="BASE") || error("unknown nominated B+ D24 target")
     out = realpath(out)
     startswith(uppercase(replace(out,'\\'=>'/')),"E:/") || error("evidence belongs on E:")
     diskstat(out).available >= 8 * 2^30 || error("insufficient E: headroom")
     preflight_path = joinpath(out,"preflight.json")
     ispath(preflight_path) && error("qualification directory is already in use")
     options=bplus_reference_options(settings_path,domain,target)
+    case_sha = pf=="DCP" ? BPLUS_CASE_SHA :
+        "d6e00d50680ee2e03581123ec07ff47f139005e9e6897176c742891bc8df7dde"
+    build_alpha = target=="BASE" ? 1 : 2
     report = Dict{String,Any}("build_start_ns"=>time_ns(),"optimizer_calls"=>0,
         "status"=>"BUILD_STARTED","operator"=>"SERIES_V1","policy"=>"SERIES_PSD",
-        "alpha"=>2,"domain"=>domain,"target"=>target,"source_case_sha256"=>BPLUS_CASE_SHA,
+        "alpha"=>(target=="BASE" ? nothing : 2),"domain"=>domain,"target"=>target,"source_case_sha256"=>case_sha,
         "settings_reference_sha256"=>options.settings_reference_sha256)
     native_json(preflight_path,report)
     build_start_utc=string(now(UTC))*"Z"
     build_end_utc=nothing
     try
-        built = build_prepared_d24(config["case"],BPLUS_CASE_SHA,config["native_csv_dir"],
-            config["cost_bridge"],target,2,domain=="I";series=true,bplus_core=true,local_reference_path)
+        built = build_prepared_d24(prepared_case_path,case_sha,config["native_csv_dir"],
+            config["cost_bridge"],target,build_alpha,domain=="I";series=target!="BASE",bplus_core=true,
+            local_reference_path,pf)
         build_end_utc=string(now(UTC))*"Z"
         excluded_rows = target=="G1" ? [row for nw in FP.nw_ids(built.pm)
             for row in values(PM.con(built.pm,nw,:gscr_gershgorin_sufficient))] : ()
-        canonical = operational_signature(built,BPLUS_BASE_COLUMNS;excluded_rows)
-        canonical.count==58827 && canonical.sha256==BPLUS_BASE_OPERATIONAL[domain] ||
-            error("operational constraints, original domains or objective differ from BASE")
+        original_count = pf=="DCP" ? BPLUS_BASE_COLUMNS : length(JuMP.all_variables(built.pm.model))
+        canonical = operational_signature(built,original_count;excluded_rows)
+        if pf=="DCP"
+            canonical.count==58827 && canonical.sha256==BPLUS_BASE_OPERATIONAL[domain] ||
+                error("operational constraints, original domains or objective differ from BASE")
+        else
+            isempty(get(built.pm.ext,:paper_a_certificates,Dict())) &&
+                length(built.expansion.projects)==74 ||
+                error("LPACC BASE requires the original expansion and zero strength certificates")
+            coordinates=RegisteredD24Evidence.original_coordinates(built)
+            path=joinpath(out,"original_variable_coordinates.csv")
+            CSV.write(path,coordinates)
+            report["original_coordinate_sha256"]=native_sha(path)
+        end
         report["operational_identity"] = canonical
         report["anchor"] = verify_policy_rows(built,nothing,nothing)
         if target=="L-GERSH"
@@ -165,7 +189,7 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
             report["original_certificate_rows_sha256"]=native_sha(path)
         end
         report["build_check_wall_s"] = (time_ns()-report["build_start_ns"])/1e9
-        probe = probe_d24_native!(built,joinpath(out,"native");case_sha256=BPLUS_CASE_SHA,
+        probe = probe_d24_native!(built,joinpath(out,"native");case_sha256=case_sha,
             optimizer=options.optimizer,objective_divisor=options.objective_divisor)
         report["native_receipt_sha256"] = native_sha(joinpath(out,"native","native_probe_receipt.json"))
         proof_dir=mkdir(joinpath(out,"no_result_export"))
@@ -196,5 +220,9 @@ end
 if abspath(PROGRAM_FILE)==@__FILE__
     length(ARGS) in (4,5,6) ||
         error("Usage: qualify_series_bplus_core.jl FROZEN_S2_INPUT_CONFIG C|I TARGET E_OUTPUT [FROZEN_SETTINGS_REFERENCE] [LOCAL_FIXED_REFERENCE]")
-    qualify_bplus_core(JSON.parsefile(ARGS[1]),ARGS[2:end]...)
+    if length(ARGS)==6 && ARGS[3]=="BASE"
+        qualify_bplus_core(JSON.parsefile(ARGS[1]),ARGS[2:5]...;pf="LPACC",prepared_case_path=ARGS[6])
+    else
+        qualify_bplus_core(JSON.parsefile(ARGS[1]),ARGS[2:end]...)
+    end
 end

@@ -48,6 +48,11 @@ function export_point!(directory, built, run_id; evaluate=JuMP.value)
         for t in hours
             point["snapshots"][string(t)]["renewable_dispatch_MW"][name] =
                 pm.data["baseMVA"] * evaluate(project.dispatch[t])
+            if project.reactive_dispatch!==nothing
+                snapshot=point["snapshots"][string(t)]
+                reactive=get!(snapshot,"renewable_reactive_dispatch_Mvar",Dict{String,Float64}())
+                reactive[name]=pm.data["baseMVA"]*evaluate(project.reactive_dispatch[t])
+            end
         end
     end
     CSV.write(paths["variable_coordinates.csv"],coordinates)
@@ -190,6 +195,10 @@ function original_coordinates(built)
         for t in hours
             push!(coordinates,(;snapshot=t,container="renewable_dispatch",coordinate=name,
                 variable_index=JuMP.index(project.dispatch[t]).value))
+            if project.reactive_dispatch!==nothing
+                push!(coordinates,(;snapshot=t,container="renewable_reactive_dispatch",coordinate=name,
+                    variable_index=JuMP.index(project.reactive_dispatch[t]).value))
+            end
         end
     end
     for (t,certificate) in get(pm.ext,:paper_a_certificates,Dict())

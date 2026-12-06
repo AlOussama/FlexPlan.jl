@@ -54,8 +54,12 @@ end
 
 """Read a separately verified prepared slice using its recorded raw-byte digest."""
 function build_prepared_d24(case_path, expected_case_sha, native_csv_dir, cost_bridge, target, alpha, integer;
-                            scenario="nominal", series=false, anchor=nothing, bplus_core=false,
+                            scenario="nominal", series=false, anchor=nothing, bplus_core=false, pf="DCP",
                             local_reference_path=nothing)
+    if pf!="DCP"
+        expected_case_sha=="d6e00d50680ee2e03581123ec07ff47f139005e9e6897176c742891bc8df7dde" ||
+            error("B+ P/Q requires the independently qualified D24 QBOX case identity")
+    end
     bytes = read(case_path)
     bytes2hex(sha256(bytes)) == expected_case_sha || error("prepared D24 case SHA-256 mismatch")
     data = JSON.parse(String(bytes);dicttype=Dict{String,Any})
@@ -68,24 +72,34 @@ function build_prepared_d24(case_path, expected_case_sha, native_csv_dir, cost_b
         error("L-GERSH requires its fixed reference path")
     local_reference = isnothing(local_reference_path) ? nothing :
         registered_d24_local_reference(local_reference_path,expected_case_sha,data)
-    return _build_d24_variant(data,chronology,input,target,alpha,integer;scenario,series,anchor,bplus_core,
+    return _build_d24_variant(data,chronology,input,target,alpha,integer;scenario,series,anchor,bplus_core,pf,
         local_reference)
 end
 # Internal entry point for batches prepared once by the authenticated parent reader.
 function _build_d24_variant(common, chronology, input, target, alpha, integer;
-                            scenario="nominal", series=false, anchor=nothing, bplus_core=false,
+                            scenario="nominal", series=false, anchor=nothing, bplus_core=false, pf="DCP",
                             local_reference=nothing)
     (target in ("BASE","LOCAL","G0","G1","G2") || (series && target in ("M0-ALL","L-COL","L-GERSH"))) ||
         error("unregistered D24 target")
     if bplus_core
-        series && scenario=="nominal" && alpha==2 && anchor===nothing &&
-            target in ("LOCAL","G0","M0-ALL","G1","G2","L-GERSH") || error("invalid B+ D24 A2 route")
+        base_ac = target=="BASE" && pf=="LPACC" && !series && alpha==1
+        series_a2 = pf=="DCP" && series && alpha==2 && target in ("LOCAL","G0","M0-ALL","G1","G2","L-GERSH")
+        (base_ac || series_a2) && scenario=="nominal" && anchor===nothing ||
+            error("invalid B+ D24 target")
     else
         !series || (scenario=="nominal" && alpha==1) || error("SERIES_V1 requires nominal D24 A1")
     end
     anchor===nothing || (series && target in ("LOCAL","L-COL")) ||
         error("SERIES_ANCHOR requires the selected LOCAL domain comparison")
     target!="L-COL" || anchor!==nothing || error("L-COL requires a qualified anchor")
+    reactive = pf!="DCP"
+    q_policy = get(common,"paper_a_ac_terminal_policy",nothing)
+    if reactive
+        bplus_core && q_policy=="online_q_box" && target!="L-GERSH" || error("B+ P/Q requires the authenticated QBOX derivation")
+    else
+        q_policy===nothing || error("DCP must retain its admitted original input")
+    end
+    model_type = reactive ? PM.LPACCPowerModel : PM.DCPPowerModel
     if target=="L-GERSH"
         bplus_core && local_reference isa FP.FixedLocalScalingGSCR &&
             local_reference.provenance==BPLUS_D24_LOCAL_REFERENCE_SHA ||
@@ -107,6 +121,9 @@ function _build_d24_variant(common, chronology, input, target, alpha, integer;
     anchor===nothing || (data["_paper_a_series_anchor"] = anchor)
     scenario=="nominal" || (data["paper_a_registered_d24"]["scenario"] = scenario)
     spec = FP._paper_a_full37(data)
+    if reactive
+        spec["registered_d24_powerflow"] = pf
+    end
     route = integer ? FP.ExactEdgeSOCGSCR() : FP.ExactPSDGSCR()
     formulation = if target=="BASE"
         FP.NoGSCR()
@@ -161,14 +178,15 @@ function _build_d24_variant(common, chronology, input, target, alpha, integer;
     end
     template = FP.UCGSCRBlockTemplate(assignments,formulation;storage_cost_policy=:discharge)
     FP.scale_paper_a_costs!(data)
-    pm = PM.instantiate_model(data,PM.DCPPowerModel,
-        p->FP.build_uc_gscr_block_integration(p;objective=false,template,
+    build_operation = reactive ? FP.build_paper_a_ac_network : FP.build_uc_gscr_block_integration
+    pm = PM.instantiate_model(data,model_type,
+        p->build_operation(p;objective=false,template,
             defer_paper_a_strength=true,relax_block_variables=false,storage_terminal_policy=:none);
         jump_model=JuMP.Model(),
         setting=Dict("output"=>Dict("duals"=>true)),
         ref_extensions=[FP.ref_add_gen!,FP.ref_add_storage!,FP.ref_add_ne_storage!,FP.ref_add_uc_gscr_block!])
-    expansion = RegisteredD24Expansion.attach!(pm,input)
+    expansion = RegisteredD24Expansion.attach!(pm,input;reactive)
     integer || JuMP.relax_integrality(pm.model)
-    return (;pm,expansion,profile,chronology=data["paper_a_registered_d24"],model_formulation,target,scenario,
+    return (;pm,expansion,profile,chronology=data["paper_a_registered_d24"],model_formulation,target,scenario,pf,
         alpha=target=="BASE" ? nothing : alpha,integer,source_hashes=input.source_hashes)
 end
