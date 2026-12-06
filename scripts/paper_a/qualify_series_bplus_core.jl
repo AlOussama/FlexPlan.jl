@@ -34,8 +34,8 @@ function bplus_reference_options(path, domain, target;pf="DCP")
     if pf=="LPACC" && domain=="C"
         settings["QCPDual"]=1
     end
-    # Match the reversible binary currency scaling used by the historical week AC comparison.
-    divisor = pf=="LPACC" && target=="G1" ? 2.0^20 : cell["objective_divisor"]
+    # Use the largest binary divisor that keeps the smallest D24 cost (365) above the native floor.
+    divisor = pf=="LPACC" && target=="G1" ? 2.0^16 : cell["objective_divisor"]
     return (;optimizer=JuMP.optimizer_with_attributes(solver,settings...),
         objective_divisor=divisor,settings_reference_sha256=BPLUS_REFERENCE_SETTINGS_SHA)
 end
