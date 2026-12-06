@@ -12,7 +12,7 @@ const BPLUS_BASE_OPERATIONAL = Dict(
 const BPLUS_BASE_COLUMNS = 44851
 const BPLUS_REFERENCE_SETTINGS_SHA = "55996d26ccda03bb840c44d48783e1771a89b720cf0bd3c674528c8da8975159"
 
-function bplus_reference_options(path, domain, target)
+function bplus_reference_options(path, domain, target;pf="DCP")
     if path === nothing
         return (;optimizer=nothing,objective_divisor=1.0,settings_reference_sha256=nothing)
     end
@@ -31,11 +31,13 @@ function bplus_reference_options(path, domain, target)
     cell=JSON.parsefile(path)["cells"][reference]
     solver=domain=="C" && target in ("LOCAL","G0") ? MosekTools.Optimizer : Gurobi.Optimizer
     settings=copy(cell["production_solver_settings"])
-    if target=="BASE" && domain=="C"
+    if pf=="LPACC" && domain=="C"
         settings["QCPDual"]=1
     end
+    # Match the reversible binary currency scaling used by the historical week AC comparison.
+    divisor = pf=="LPACC" && target=="G1" ? 2.0^20 : cell["objective_divisor"]
     return (;optimizer=JuMP.optimizer_with_attributes(solver,settings...),
-        objective_divisor=cell["objective_divisor"],settings_reference_sha256=BPLUS_REFERENCE_SETTINGS_SHA)
+        objective_divisor=divisor,settings_reference_sha256=BPLUS_REFERENCE_SETTINGS_SHA)
 end
 
 function verify_bplus_threshold(built;certificate_rows=NamedTuple[])
@@ -136,13 +138,14 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
                             pf="DCP", prepared_case_path=config["case"])
     domain in ("C","I") || error("expected decision domain C or I")
     (pf=="DCP" && target in ("LOCAL","G0","M0-ALL","G1","G2","L-GERSH")) ||
-        (pf=="LPACC" && target=="BASE") || error("unknown nominated B+ D24 target")
+        (pf=="LPACC" && (target=="BASE" || (domain=="C" && target=="G1"))) ||
+        error("unknown nominated B+ D24 target")
     out = realpath(out)
     startswith(uppercase(replace(out,'\\'=>'/')),"E:/") || error("evidence belongs on E:")
     diskstat(out).available >= 8 * 2^30 || error("insufficient E: headroom")
     preflight_path = joinpath(out,"preflight.json")
     ispath(preflight_path) && error("qualification directory is already in use")
-    options=bplus_reference_options(settings_path,domain,target)
+    options=bplus_reference_options(settings_path,domain,target;pf)
     case_sha = pf=="DCP" ? BPLUS_CASE_SHA :
         "d6e00d50680ee2e03581123ec07ff47f139005e9e6897176c742891bc8df7dde"
     build_alpha = target=="BASE" ? 1 : 2
@@ -167,8 +170,12 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
                 error("operational constraints, original domains or objective differ from BASE")
         else
             isempty(get(built.pm.ext,:paper_a_certificates,Dict())) &&
-                length(built.expansion.projects)==74 ||
-                error("LPACC BASE requires the original expansion and zero strength certificates")
+                length(built.expansion.projects)==74 && canonical.count==86859 ||
+                error("LPACC requires the original expansion and scalar operation count")
+            if domain=="C"
+                canonical.sha256=="4666771eefcdc710811016e8e4c2c3909ae5ce7acb26b4349864502712624007" ||
+                    error("continuous LPACC operating and objective coefficients differ from BASE")
+            end
             coordinates=RegisteredD24Evidence.original_coordinates(built)
             path=joinpath(out,"original_variable_coordinates.csv")
             CSV.write(path,coordinates)
@@ -220,7 +227,7 @@ end
 if abspath(PROGRAM_FILE)==@__FILE__
     length(ARGS) in (4,5,6) ||
         error("Usage: qualify_series_bplus_core.jl FROZEN_S2_INPUT_CONFIG C|I TARGET E_OUTPUT [FROZEN_SETTINGS_REFERENCE] [LOCAL_FIXED_REFERENCE]")
-    if length(ARGS)==6 && ARGS[3]=="BASE"
+    if length(ARGS)==6 && ARGS[3] in ("BASE","G1")
         qualify_bplus_core(JSON.parsefile(ARGS[1]),ARGS[2:5]...;pf="LPACC",prepared_case_path=ARGS[6])
     else
         qualify_bplus_core(JSON.parsefile(ARGS[1]),ARGS[2:end]...)
