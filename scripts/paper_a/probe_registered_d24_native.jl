@@ -311,7 +311,7 @@ function socwr_angle_rows!(out, model)
             coeffs = collect(values(expr.terms))
             tangent = length(coeffs)==2 && any(c->abs(c)==tan(pi/2),coeffs)
             companion = S==NativeMOI.GreaterThan{Float64} && length(coeffs)==3 &&
-                count(c->-1e-14<c<0.,coeffs)==2 && count(c->1.<c<8.,coeffs)==1
+                count(c -> -1e-14 < c < 0.0, coeffs)==2 && count(c -> 1.0 < c < 8.0, coeffs)==1
             tangent || companion || continue
             rhs = JuMP.normalized_rhs(row)
             iszero(expr.constant) || error("Unexpected SOC-WR angle constant")
