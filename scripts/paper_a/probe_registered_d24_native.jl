@@ -363,7 +363,7 @@ function verify_socwr_cones!(out, model, column, task)
             coordinates = map(eachindex(afes)) do k
                 afe = afes[k]
                 _,cols,vals = Mosek.getafefrow(task,afe)
-                coeffs,constant = G3Readback.coefficients(JuMP.AffExpr(obj.func[k]),column)
+                coeffs,constant = G3Readback.coefficients(convert(JuMP.AffExpr,obj.func[k]),column)
                 Dict(Int(i)=>v for (i,v) in zip(cols,vals) if !iszero(v))==coeffs &&
                     Mosek.getafeg(task,afe)==0. && -offset[k]==constant ||
                     error("SOC-WR affine cone coordinate differs at $acc/$k")
