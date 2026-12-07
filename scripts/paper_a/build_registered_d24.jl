@@ -82,7 +82,7 @@ function _build_d24_variant(common, chronology, input, target, alpha, integer;
     (target in ("BASE","LOCAL","G0","G1","G2") || (series && target in ("M0-ALL","L-COL","L-GERSH"))) ||
         error("unregistered D24 target")
     if bplus_core
-        base_ac = target=="BASE" && pf=="LPACC" && !series && alpha==1
+        base_ac = target=="BASE" && (pf=="LPACC" || (pf=="SOC-WR" && !integer)) && !series && alpha==1
         series_a2 = series && alpha==2 &&
             (pf=="DCP" && target in ("LOCAL","G0","M0-ALL","G1","G2","L-GERSH") ||
              pf=="LPACC" && target in ("G1","G0","LOCAL","M0-ALL") && !integer)
@@ -101,7 +101,7 @@ function _build_d24_variant(common, chronology, input, target, alpha, integer;
     else
         q_policy===nothing || error("DCP must retain its admitted original input")
     end
-    model_type = reactive ? PM.LPACCPowerModel : PM.DCPPowerModel
+    model_type = pf=="SOC-WR" ? PM.SOCWRConicPowerModel : reactive ? PM.LPACCPowerModel : PM.DCPPowerModel
     if target=="L-GERSH"
         bplus_core && local_reference isa FP.FixedLocalScalingGSCR &&
             local_reference.provenance==BPLUS_D24_LOCAL_REFERENCE_SHA ||

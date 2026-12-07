@@ -18,7 +18,7 @@ function operational_signature(built, original_count; excluded_rows=())
     rows = String[]
     for (F,S) in JuMP.list_of_constraint_types(model)
         F <: Union{JuMP.VariableRef,JuMP.GenericQuadExpr} && continue
-        S <: Union{NativeMOI.SecondOrderCone,NativeMOI.PositiveSemidefiniteConeTriangle,
+        S <: Union{NativeMOI.SecondOrderCone,NativeMOI.RotatedSecondOrderCone,NativeMOI.PositiveSemidefiniteConeTriangle,
             NativeMOI.PositiveSemidefiniteConeSquare} && continue
         for ref in JuMP.all_constraints(model,F,S)
             ref in omitted && continue

@@ -35,7 +35,7 @@ function expected_scalar_rows(model, column)
     for (F,S) in JuMP.list_of_constraint_types(model)
         F <: JuMP.VariableRef && continue
         F <: JuMP.GenericQuadExpr && continue
-        S <: Union{NativeMOI.SecondOrderCone,NativeMOI.PositiveSemidefiniteConeTriangle,
+        S <: Union{NativeMOI.SecondOrderCone,NativeMOI.RotatedSecondOrderCone,NativeMOI.PositiveSemidefiniteConeTriangle,
             NativeMOI.PositiveSemidefiniteConeSquare} && continue
         for c in JuMP.all_constraints(model,F,S)
             obj = JuMP.constraint_object(c)
@@ -301,10 +301,77 @@ function mosek_bounds(task, index, getter)
     return lower,upper
 end
 
-function probe_mosek!(out, model, blocks)
-    NativeStrengthReference.configure_g0!(model)
-    matrices = Dict(i=>psd_matrix(c) for (i,c) in enumerate(blocks))
-    report = NativeStrengthReference.export_g0!(out,model,matrices)
+function socwr_angle_rows!(out, model)
+    rows = NamedTuple[]
+    for S in (NativeMOI.LessThan{Float64},NativeMOI.GreaterThan{Float64})
+        for row in JuMP.all_constraints(model,JuMP.AffExpr,S)
+            expr = JuMP.constraint_object(row).func
+            length(expr.terms)==2 && any(c->abs(c)==tan(pi/2),values(expr.terms)) || continue
+            sort(abs.(collect(values(expr.terms))))==[1.,tan(pi/2)] &&
+                iszero(expr.constant) && iszero(JuMP.normalized_rhs(row)) || error("Unexpected SOC-WR angle row")
+            terms = [(JuMP.index(v).value,c) for (c,v) in JuMP.linear_terms(expr)]
+            push!(rows,(;row=JuMP.index(row).value,sense=string(S),terms,scale=2.0^-26))
+            for (c,v) in collect(JuMP.linear_terms(expr))
+                scaled = ldexp(c,-26)
+                ldexp(scaled,26)==c || error("SOC-WR angle coefficient round trip failed")
+                JuMP.set_normalized_coefficient(row,v,scaled)
+            end
+        end
+    end
+    length(rows)==2496 || error("Incomplete SOC-WR angle roster")
+    path = joinpath(out,"socwr_original_angle_rows.json")
+    native_json(path,rows)
+    return native_sha(path)
+end
+
+function verify_socwr_cones!(out, model, column, task)
+    indices = Set{Int}()
+    rows = NamedTuple[]
+    for (F,S) in JuMP.list_of_constraint_types(model)
+        S <: Union{NativeMOI.SecondOrderCone,NativeMOI.RotatedSecondOrderCone} || continue
+        kind = S <: NativeMOI.SecondOrderCone ? Mosek.MSK_DOMAIN_QUADRATIC_CONE :
+            Mosek.MSK_DOMAIN_RQUADRATIC_CONE
+        for ref in JuMP.all_constraints(model,F,S)
+            obj = JuMP.constraint_object(ref)
+            acc = JuMP.optimizer_index(ref).value
+            acc in indices && error("Duplicate SOC-WR native cone")
+            push!(indices,acc)
+            Mosek.getdomaintype(task,Mosek.getaccdomain(task,acc))==kind ||
+                error("SOC-WR cone domain differs")
+            afes = Mosek.getaccafeidxlist(task,acc)
+            offset = Mosek.getaccb(task,acc)
+            length(afes)==length(obj.func)==length(offset) || error("SOC-WR cone dimension differs")
+            coordinates = map(eachindex(afes)) do k
+                afe = afes[k]
+                _,cols,vals = Mosek.getafefrow(task,afe)
+                coeffs,constant = G3Readback.coefficients(JuMP.AffExpr(obj.func[k]),column)
+                Dict(Int(i)=>v for (i,v) in zip(cols,vals) if !iszero(v))==coeffs &&
+                    Mosek.getafeg(task,afe)==0. && -offset[k]==constant ||
+                    error("SOC-WR affine cone coordinate differs at $acc/$k")
+                (;afe,cols,vals,constant)
+            end
+            push!(rows,(;acc,kind=string(kind),coordinates))
+        end
+    end
+    indices==Set(1:Mosek.getnumacc(task)) && length(rows)==3744 || error("Incomplete SOC-WR native cone roster")
+    path = joinpath(out,"socwr_operating_cones.json")
+    native_json(path,sort!(rows;by=r->r.acc))
+    return native_sha(path)
+end
+
+function probe_mosek!(out, model, blocks; socwr=false)
+    if socwr
+        isempty(blocks) || error("SOC-WR BASE must have no strength blocks")
+        angle_sha = socwr_angle_rows!(out,model)
+        NativeMOI.Utilities.attach_optimizer(JuMP.backend(model))
+        Mosek.writedata(JuMP.unsafe_backend(model).task,joinpath(out,"native.task.gz"))
+        report = Dict{String,Any}("native_task_sha256"=>native_sha(joinpath(out,"native.task.gz")),
+            "original_angle_rows_sha256"=>angle_sha)
+    else
+        NativeStrengthReference.configure_g0!(model)
+        matrices = Dict(i=>psd_matrix(c) for (i,c) in enumerate(blocks))
+        report = NativeStrengthReference.export_g0!(out,model,matrices)
+    end
     native = JuMP.unsafe_backend(model)
     mapped_columns = Dict(v=>Int(MosekTools.column(native,JuMP.optimizer_index(v)).value) for v in JuMP.all_variables(model))
     column(v) = mapped_columns[v]
@@ -322,8 +389,13 @@ function probe_mosek!(out, model, blocks)
     end
     isempty(rows) || error("Actual MOSEK scalar rows differ")
     domains = expected_domains(model)
-    Mosek.getnumvar(task)==length(domains) && Mosek.getnumacc(task)==0 ||
+    Mosek.getnumvar(task)==length(domains) && (socwr ? Mosek.getnumbarvar(task)==0 : Mosek.getnumacc(task)==0) ||
         error("Unaccounted MOSEK scalar columns or conic domains")
+    if socwr
+        report["operating_cones_sha256"] = verify_socwr_cones!(out,model,column,task)
+        report["operating_cones"] = Mosek.getnumacc(task)
+        report["native_problem_class"] = "SOCP"
+    end
     objective,constant = G3Readback.coefficients(JuMP.objective_function(model),column)
     Mosek.getobjsense(task)==Mosek.MSK_OBJECTIVE_SENSE_MINIMIZE &&
         Mosek.getcfix(task)==constant || error("Actual MOSEK objective sense/constant differ")
@@ -338,7 +410,7 @@ function probe_mosek!(out, model, blocks)
         "mapped_original_variables"=>length(domains),"native_file"=>"native.task.gz",
         "native_model_sha256"=>report["native_task_sha256"],
         "objective"=>WeekStrengthAdmission.native_cost(model,native),
-        "psd_verification_status"=>"INDEPENDENT_TRIANGLE_CHECK_REQUIRED"))
+        "psd_verification_status"=>(socwr ? "NOT_APPLICABLE" : "INDEPENDENT_TRIANGLE_CHECK_REQUIRED")))
 end
 
 function probe_d24_native!(built, output; case_sha256, optimizer=nothing, objective_divisor=1.0)
@@ -360,7 +432,8 @@ function probe_d24_native!(built, output; case_sha256, optimizer=nothing, object
     blocks = strength_blocks(built.pm)
     conic = built.target in ("G0","LOCAL")
     lpacc = hasproperty(built,:pf) && built.pf=="LPACC"
-    backend = conic && !built.integer && !lpacc ? :mosek : :gurobi
+    socwr = hasproperty(built,:pf) && built.pf=="SOC-WR"
+    backend = socwr || (conic && !built.integer && !lpacc) ? :mosek : :gurobi
     opt = isnothing(optimizer) ? NativeG3Solver.optimizer(;backend) : optimizer
     NativeG3Solver.is_native(opt) && NativeG3Solver.backend_name(opt)==(backend==:mosek ? "MOSEK" : "Gurobi") ||
         error("Native probe optimizer does not support this registered route")
@@ -370,10 +443,10 @@ function probe_d24_native!(built, output; case_sha256, optimizer=nothing, object
     quadratic_coordinate_path=lpacc ? joinpath(out,"original_quadratic_coordinates.json") : nothing
     report = backend == :gurobi ? probe_gurobi!(out,model,conic ? blocks : [],opt;
         explicit_quadratics,quadratic_coordinate_path) :
-        probe_mosek!(out,model,blocks)
+        probe_mosek!(out,model,blocks;socwr)
     native = JuMP.unsafe_backend(model)
     meta = Dict("optimization_performed"=>false,"backend"=>string(backend),
-        "status"=>backend==:mosek ? "SCALAR_NATIVE_PASS_PSD_INDEPENDENT_CHECK_PENDING" : "SCOPED_NATIVE_TRANSMISSION_PASS",
+        "status"=>backend==:mosek && !socwr ? "SCALAR_NATIVE_PASS_PSD_INDEPENDENT_CHECK_PENDING" : "SCOPED_NATIVE_TRANSMISSION_PASS",
         "source_case_sha256"=>case_sha256,"profile_sha256"=>built.profile,"target"=>built.target,
         "scenario"=>built.scenario,"scenario_delta_sha256"=>
             (hasproperty(built,:scenario_delta) ? built.scenario_delta["delta_sha256"] : nothing),
