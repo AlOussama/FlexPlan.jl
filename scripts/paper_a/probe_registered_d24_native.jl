@@ -369,7 +369,7 @@ function verify_socwr_cones!(out, model, column, task)
                     error("SOC-WR affine cone coordinate differs at $acc/$k")
                 (;afe,cols,vals,constant)
             end
-            push!(rows,(;acc,kind=string(kind),coordinates))
+            push!(rows,(;acc,kind=S <: NativeMOI.SecondOrderCone ? "SOC" : "RSOC",coordinates))
         end
     end
     indices==Set(1:Mosek.getnumacc(task)) && length(rows)==3744 || error("Incomplete SOC-WR native cone roster")
