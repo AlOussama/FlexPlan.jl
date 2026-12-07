@@ -303,22 +303,41 @@ end
 
 function socwr_angle_rows!(out, model)
     rows = NamedTuple[]
+    scales = Dict{JuMP.ConstraintRef,Float64}()
+    cuts = 0
     for S in (NativeMOI.LessThan{Float64},NativeMOI.GreaterThan{Float64})
         for row in JuMP.all_constraints(model,JuMP.AffExpr,S)
             expr = JuMP.constraint_object(row).func
-            length(expr.terms)==2 && any(c->abs(c)==tan(pi/2),values(expr.terms)) || continue
-            sort(abs.(collect(values(expr.terms))))==[1.,tan(pi/2)] &&
-                iszero(expr.constant) && iszero(JuMP.normalized_rhs(row)) || error("Unexpected SOC-WR angle row")
+            coeffs = collect(values(expr.terms))
+            tangent = length(coeffs)==2 && any(c->abs(c)==tan(pi/2),coeffs)
+            companion = S==NativeMOI.GreaterThan{Float64} && length(coeffs)==3 &&
+                count(c->-1e-14<c<0.,coeffs)==2 && count(c->1.<c<8.,coeffs)==1
+            tangent || companion || continue
+            rhs = JuMP.normalized_rhs(row)
+            iszero(expr.constant) || error("Unexpected SOC-WR angle constant")
+            if tangent
+                sort(abs.(coeffs))==[1.,tan(pi/2)] && iszero(rhs) || error("Unexpected SOC-WR tangent row")
+            else
+                abs(rhs)<1e-14 || error("Unexpected SOC-WR companion cut")
+                cuts += 1
+            end
+            exponent = tangent ? -26 : 20
+            scale = ldexp(1.,exponent)
             terms = [(JuMP.index(v).value,c) for (c,v) in JuMP.linear_terms(expr)]
-            push!(rows,(;row=JuMP.index(row).value,sense=string(S),terms,scale=2.0^-26))
+            push!(rows,(;row=JuMP.index(row).value,sense=string(S),terms,rhs,scale))
+            scales[row] = scale
             for (c,v) in collect(JuMP.linear_terms(expr))
-                scaled = ldexp(c,-26)
-                ldexp(scaled,26)==c || error("SOC-WR angle coefficient round trip failed")
+                scaled = ldexp(c,exponent)
+                ldexp(scaled,-exponent)==c || error("SOC-WR angle coefficient round trip failed")
                 JuMP.set_normalized_coefficient(row,v,scaled)
             end
+            scaled_rhs = ldexp(rhs,exponent)
+            ldexp(scaled_rhs,-exponent)==rhs || error("SOC-WR angle RHS round trip failed")
+            JuMP.set_normalized_rhs(row,scaled_rhs)
         end
     end
-    length(rows)==2496 || error("Incomplete SOC-WR angle roster")
+    cuts==2496 && length(rows)==4992 || error("Incomplete SOC-WR angle roster")
+    model.ext[:paper_a_original_row_scales] = scales
     path = joinpath(out,"socwr_original_angle_rows.json")
     native_json(path,rows)
     return native_sha(path)
@@ -385,7 +404,14 @@ function probe_mosek!(out, model, blocks; socwr=false)
         row in bar_rows && continue
         _,cols,vals = Mosek.getarow(task,row)
         lo,hi = mosek_bounds(task,row,Mosek.getconbound)
-        consume_row!(rows,cols,vals,lo,hi) || error("Extra original MOSEK scalar row $row")
+        if !consume_row!(rows,cols,vals,lo,hi)
+            if socwr
+                native_json(joinpath(out,"socwr_scalar_mismatch.json"),Dict(
+                    "row"=>row,"columns"=>cols,"coefficients"=>vals,
+                    "lower"=>isfinite(lo) ? lo : nothing,"upper"=>isfinite(hi) ? hi : nothing))
+            end
+            error("Extra original MOSEK scalar row $row")
+        end
     end
     isempty(rows) || error("Actual MOSEK scalar rows differ")
     domains = expected_domains(model)

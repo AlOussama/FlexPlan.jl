@@ -120,10 +120,19 @@ end
 function original_constraint_results(io,model,backend,result;primal_status,dual_status,integer,objective_divisor,labels)
     written = 0
     directly_mapped = 0
+    row_scales = get(model.ext,:paper_a_original_row_scales,Dict())
     for ref in JuMP.all_constraints(model;include_variable_in_set_constraints=true)
         obj = JuMP.constraint_object(ref)
+        row_scale = get(row_scales,ref,1.)
+        if row_scale!=1.
+            obj.set isa Union{MOI.LessThan,MOI.GreaterThan} ||
+                error("Original coordinate backmap requires a scaled inequality")
+        end
         original_set = string(typeof(obj.set))
         value = primal_status==MOI.NO_SOLUTION ? nothing : JuMP.value.(obj.func;result)
+        if value!==nothing && row_scale!=1.
+            value /= row_scale
+        end
         coordinate = integer || dual_status==MOI.NO_SOLUTION ? nothing : direct_native_coordinate(model,backend,ref,obj)
         dual = if coordinate===nothing
             reason = integer ? "MIXED_INTEGER_NO_GLOBAL_MULTIPLIERS" :
@@ -134,9 +143,11 @@ function original_constraint_results(io,model,backend,result;primal_status,dual_
             optional(() -> MOI.get(backend,MOI.ConstraintDual(result),coordinate.idx))
         end
         sense = if obj.set isa MOI.LessThan
-            (;sense="LE",rhs=obj.set.upper,slack=value===nothing ? nothing : obj.set.upper-value)
+            rhs = obj.set.upper / row_scale
+            (;sense="LE",rhs,slack=value===nothing ? nothing : rhs-value)
         elseif obj.set isa MOI.GreaterThan
-            (;sense="GE",rhs=obj.set.lower,slack=value===nothing ? nothing : value-obj.set.lower)
+            rhs = obj.set.lower / row_scale
+            (;sense="GE",rhs,slack=value===nothing ? nothing : value-rhs)
         elseif obj.set isa MOI.EqualTo
             (;sense="EQ",rhs=obj.set.value,slack=value===nothing ? nothing : value-obj.set.value)
         elseif obj.set isa MOI.Interval
@@ -151,12 +162,13 @@ function original_constraint_results(io,model,backend,result;primal_status,dual_
             original_label=get(labels,ref,nothing),
             sense=sense.sense,rhs=serializable(sense.rhs),signed_slack=serializable(sense.slack),
             original_activity=serializable(value),row_units="ORIGINAL_MODEL_COORDINATE",
+            native_row_scale=row_scale,
             native_moi_index=coordinate===nothing ? nothing : coordinate.idx.value,
             native_task_row=coordinate===nothing ? nothing : coordinate.task_row,
             mapping=coordinate===nothing ? nothing : coordinate.method,
             native_dual=serializable(dual.value),dual_availability=dual.reason,
             dual_original_objective_scale=dual.value===nothing || dual_status!=MOI.FEASIBLE_POINT ? nothing :
-                serializable(objective_divisor .* dual.value)))
+                serializable((objective_divisor * row_scale) .* dual.value)))
         written += 1
     end
     return (;written,directly_mapped)
