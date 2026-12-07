@@ -25,6 +25,7 @@ const BPLUS_CORE_TARGETS = Dict(
     "P-Q70-D24-LPACC-C-M0-ALL-A2-PSD" => ("C","M0-ALL","gurobi",1800),
     "P-Q70-D24-LPACC-I-BASE-NA-PSD" => ("I","BASE","gurobi",7200),
     "P-Q70-D24-SOC-WR-C-BASE-NA-PSD" => ("C","BASE","mosek",1800),
+    "P-Q70-D24-SOC-WR-C-G1-A2-PSD" => ("C","G1","mosek",1800),
 )
 const BPLUS_IMPLEMENTED_WAVE_CAPS=Dict("A1"=>5400,"A2"=>21600,"B1"=>36000,"C1"=>162000)
 
@@ -56,6 +57,8 @@ function bplus_registration(path,digest,position)
     domain,target,_,_=BPLUS_CORE_TARGETS[position]
     route = if target=="BASE" && bplus_powerflow(position)=="SOC-WR"
         "SOC_WR_EXACT_OPERATING_CONES_NO_STRENGTH"
+    elseif target=="G1" && bplus_powerflow(position)=="SOC-WR"
+        "SOC_WR_EXACT_OPERATING_CONES_AFFINE_D_GE_ALPHA_P"
     elseif target=="BASE" && bplus_powerflow(position)=="LPACC"
         "LPACC_EXACT_OPERATING_QCP_NO_STRENGTH"
     elseif target=="G1" && bplus_powerflow(position)=="LPACC"

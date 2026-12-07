@@ -85,7 +85,8 @@ function _build_d24_variant(common, chronology, input, target, alpha, integer;
         base_ac = target=="BASE" && (pf=="LPACC" || (pf=="SOC-WR" && !integer)) && !series && alpha==1
         series_a2 = series && alpha==2 &&
             (pf=="DCP" && target in ("LOCAL","G0","M0-ALL","G1","G2","L-GERSH") ||
-             pf=="LPACC" && target in ("G1","G0","LOCAL","M0-ALL") && !integer)
+             pf=="LPACC" && target in ("G1","G0","LOCAL","M0-ALL") && !integer ||
+             pf=="SOC-WR" && target=="G1" && !integer)
         (base_ac || series_a2) && scenario=="nominal" && anchor===nothing ||
             error("invalid B+ D24 target")
     else
