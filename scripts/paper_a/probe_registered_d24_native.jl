@@ -470,7 +470,7 @@ function probe_d24_native!(built, output; case_sha256, optimizer=nothing, object
     quadratic_coordinate_path=lpacc ? joinpath(out,"original_quadratic_coordinates.json") : nothing
     report = backend == :gurobi ? probe_gurobi!(out,model,conic ? blocks : [],opt;
         explicit_quadratics,quadratic_coordinate_path) :
-        probe_mosek!(out,model,blocks;socwr)
+        probe_mosek!(out,model,conic ? blocks : [];socwr)
     native = JuMP.unsafe_backend(model)
     meta = Dict("optimization_performed"=>false,"backend"=>string(backend),
         "status"=>backend==:mosek && !socwr ? "SCALAR_NATIVE_PASS_PSD_INDEPENDENT_CHECK_PENDING" : "SCOPED_NATIVE_TRANSMISSION_PASS",
