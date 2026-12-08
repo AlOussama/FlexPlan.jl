@@ -226,9 +226,22 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
         probe = probe_d24_native!(built,joinpath(out,"native");case_sha256=case_sha,
             optimizer=options.optimizer,objective_divisor=options.objective_divisor)
         if pf=="SOC-WR"
-            probe.receipt["operating_cones_sha256"]=="9cf5a30a32dc25e6fafeb52b3a8dd254868e664278349de6c48eeef4aff8ca7e" &&
-                probe.receipt["original_angle_rows_sha256"]=="1dcdca3a518766a2d70e7ee8cf0508c2c7e5893c189458d74ccab0452bf92352" ||
-                error("SOC-WR native operating cones or angle rows differ from BASE")
+            base_cone_sha = "9cf5a30a32dc25e6fafeb52b3a8dd254868e664278349de6c48eeef4aff8ca7e"
+            probe.receipt["original_angle_rows_sha256"]=="1dcdca3a518766a2d70e7ee8cf0508c2c7e5893c189458d74ccab0452bf92352" ||
+                error("SOC-WR native angle rows differ from BASE")
+            if target=="LOCAL"
+                base_cones = joinpath(dirname(out),"P1_C1_SOCWR_C_BASE_NATIVE_05","native","socwr_operating_cones.json")
+                native_sha(base_cones)==base_cone_sha || error("SOC-WR BASE cone reference differs")
+                signature(path) = sort!([repr((row["kind"],
+                    [(c["cols"],c["vals"],c["constant"]) for c in row["coordinates"]]))
+                    for row in JSON.parsefile(path)])
+                signature(base_cones)==signature(joinpath(out,"native","socwr_operating_cones.json")) ||
+                    error("SOC-WR operating cone coefficients differ from BASE")
+                report["operating_cones_match_base_after_native_reindexing"] = true
+            else
+                probe.receipt["operating_cones_sha256"]==base_cone_sha ||
+                    error("SOC-WR native operating cones differ from BASE")
+            end
         end
         if pf=="LPACC" && domain=="C"
             probe.receipt["explicit_quadratic_rows"]==3744 &&
