@@ -64,7 +64,7 @@ function d24_budget(attempts, position, gate)
     return seconds
 end
 
-function check_d24_settings(settings, backend, integer, seconds)
+function check_d24_settings(settings, backend, integer, seconds;allow_mosek_integer=false)
     time_key,threads_key = backend=="mosek" ?
         ("MSK_DPAR_OPTIMIZER_MAX_TIME","MSK_IPAR_NUM_THREADS") : ("TimeLimit","Threads")
     threads = settings[threads_key]
@@ -72,7 +72,10 @@ function check_d24_settings(settings, backend, integer, seconds)
         error("Frozen production time limit or thread count differs")
     bounded(key,cap) = settings[key] isa Real && !(settings[key] isa Bool) && 0<settings[key]<=cap
     if backend=="mosek"
-        !integer && bounded("MSK_DPAR_INTPNT_CO_TOL_PFEAS",1e-7) &&
+        (!integer || (allow_mosek_integer && bounded("MSK_DPAR_MIO_TOL_FEAS",1e-7) &&
+            bounded("MSK_DPAR_MIO_TOL_ABS_RELAX_INT",1e-6) &&
+            bounded("MSK_DPAR_MIO_TOL_REL_GAP",0.001))) &&
+            bounded("MSK_DPAR_INTPNT_CO_TOL_PFEAS",1e-7) &&
             bounded("MSK_DPAR_INTPNT_CO_TOL_REL_GAP",0.001) ||
             error("Frozen continuous conic settings exceed the registered tolerances")
     else

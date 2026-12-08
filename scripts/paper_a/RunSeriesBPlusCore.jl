@@ -25,6 +25,7 @@ const BPLUS_CORE_TARGETS = Dict(
     "P-Q70-D24-LPACC-C-M0-ALL-A2-PSD" => ("C","M0-ALL","gurobi",1800),
     "P-Q70-D24-LPACC-I-BASE-NA-PSD" => ("I","BASE","gurobi",7200),
     "P-Q70-D24-SOC-WR-C-BASE-NA-PSD" => ("C","BASE","mosek",1800),
+    "P-Q70-D24-SOC-WR-I-BASE-NA-PSD" => ("I","BASE","mosek",7200),
     "P-Q70-D24-SOC-WR-C-G1-A2-PSD" => ("C","G1","mosek",1800),
     "P-Q70-D24-SOC-WR-C-G0-A2-PSD" => ("C","G0","mosek",1800),
     "P-Q70-D24-SOC-WR-C-LOCAL-A2-PSD" => ("C","LOCAL","mosek",1800),
@@ -232,7 +233,7 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
     seconds isa Integer && !(seconds isa Bool) && 0<seconds<=cap ||
         error("case limit exceeds the B+ cell")
     settings=gate["production_solver_settings"]
-    check_d24_settings(settings,backend,integer,seconds)
+    check_d24_settings(settings,backend,integer,seconds;allow_mosek_integer=pf=="SOC-WR" && integer)
     threads = settings[backend=="mosek" ? "MSK_IPAR_NUM_THREADS" : "Threads"]
     threads==1 || error("B+ requires one solver thread")
     root = realpath(root)

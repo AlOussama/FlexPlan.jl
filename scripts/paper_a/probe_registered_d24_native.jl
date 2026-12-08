@@ -441,7 +441,8 @@ function probe_mosek!(out, model, blocks; socwr=false)
         Mosek.getcfix(task)==constant || error("Actual MOSEK objective sense/constant differ")
     for (v,(lo,hi,type)) in domains
         k = column(v)
-        type=='C' && Mosek.getvartype(task,k)==Mosek.MSK_VAR_TYPE_CONT &&
+        expected_type = type=='C' ? Mosek.MSK_VAR_TYPE_CONT : Mosek.MSK_VAR_TYPE_INT
+        (socwr || type=='C') && Mosek.getvartype(task,k)==expected_type &&
             mosek_bounds(task,k,Mosek.getvarbound)==(lo,hi) &&
             Mosek.getcj(task,k)==get(objective,k,0.) || error("Actual MOSEK column differs at $k")
     end
@@ -485,6 +486,9 @@ function probe_d24_native!(built, output; case_sha256, optimizer=nothing, object
         explicit_quadratics,quadratic_coordinate_path) :
         probe_mosek!(out,model,conic ? blocks : [];socwr)
     native = JuMP.unsafe_backend(model)
+    if socwr && built.integer
+        report["native_problem_class"] = "MISOCP"
+    end
     meta = Dict("optimization_performed"=>false,"backend"=>string(backend),
         "status"=>backend==:mosek && !socwr ? "SCALAR_NATIVE_PASS_PSD_INDEPENDENT_CHECK_PENDING" : "SCOPED_NATIVE_TRANSMISSION_PASS",
         "source_case_sha256"=>case_sha256,"profile_sha256"=>built.profile,"target"=>built.target,
@@ -494,7 +498,7 @@ function probe_d24_native!(built, output; case_sha256, optimizer=nothing, object
         "source_hashes"=>built.source_hashes,"native_settings"=>NativeG3Solver.recorded_options(opt),
         "julia_version"=>string(VERSION),
         "solver_version"=>backend==:gurobi ? string(Gurobi._GUROBI_VERSION) : string(Mosek.getversion()),
-        "native_domains"=>WeekStrengthAdmission.inventory(native;continuous=backend==:mosek),
+        "native_domains"=>WeekStrengthAdmission.inventory(native;continuous=backend==:mosek && !built.integer),
         "column_map_sha256"=>native_sha(joinpath(out,"native_columns.csv")),
         "probe_source_sha256"=>NATIVE_PROBE_SOURCE_SHA,
         "elapsed_s"=>(time_ns()-start)/1e9)
