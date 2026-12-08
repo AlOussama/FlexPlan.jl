@@ -343,9 +343,10 @@ function socwr_angle_rows!(out, model)
     return native_sha(path)
 end
 
-function verify_socwr_cones!(out, model, column, task)
+function verify_socwr_cones!(out, model, column, task, strength_refs)
     indices = Set{Int}()
     rows = NamedTuple[]
+    strength = NamedTuple[]
     for (F,S) in JuMP.list_of_constraint_types(model)
         S <: Union{NativeMOI.SecondOrderCone,NativeMOI.RotatedSecondOrderCone} || continue
         kind = S <: NativeMOI.SecondOrderCone ? Mosek.MSK_DOMAIN_QUADRATIC_CONE :
@@ -369,18 +370,26 @@ function verify_socwr_cones!(out, model, column, task)
                     error("SOC-WR affine cone coordinate differs at $acc/$k")
                 (;afe,cols,vals,constant)
             end
-            push!(rows,(;acc,kind=S <: NativeMOI.SecondOrderCone ? "SOC" : "RSOC",coordinates))
+            destination = ref in strength_refs ? strength : rows
+            push!(destination,(;acc,kind=S <: NativeMOI.SecondOrderCone ? "SOC" : "RSOC",coordinates))
         end
     end
-    indices==Set(1:Mosek.getnumacc(task)) && length(rows)==3744 || error("Incomplete SOC-WR native cone roster")
+    indices==Set(1:Mosek.getnumacc(task)) && length(rows)==3744 &&
+        length(strength)==length(strength_refs) || error("Incomplete SOC-WR native cone roster")
     path = joinpath(out,"socwr_operating_cones.json")
     native_json(path,sort!(rows;by=r->r.acc))
+    if !isempty(strength)
+        native_json(joinpath(out,"socwr_strength_cones.json"),sort!(strength;by=r->r.acc))
+    end
     return native_sha(path)
 end
 
 function probe_mosek!(out, model, blocks; socwr=false)
     angle_sha = socwr ? socwr_angle_rows!(out,model) : nothing
-    if socwr && isempty(blocks)
+    edge = socwr && !isempty(blocks) && all(b->b.kind=="G3",blocks)
+    strength_refs = edge ? Set(c for b in blocks for c in b.cones) : Set{JuMP.ConstraintRef}()
+    edge && length(strength_refs)!=46176 && error("Incomplete LOCAL edge cone roster")
+    if socwr && (isempty(blocks) || edge)
         NativeMOI.Utilities.attach_optimizer(JuMP.backend(model))
         Mosek.writedata(JuMP.unsafe_backend(model).task,joinpath(out,"native.task.gz"))
         report = Dict{String,Any}("native_task_sha256"=>native_sha(joinpath(out,"native.task.gz")),
@@ -415,13 +424,17 @@ function probe_mosek!(out, model, blocks; socwr=false)
     isempty(rows) || error("Actual MOSEK scalar rows differ")
     domains = expected_domains(model)
     Mosek.getnumvar(task)==length(domains) &&
-        (socwr ? Mosek.getnumbarvar(task)==length(blocks) : Mosek.getnumacc(task)==0) ||
+        (socwr ? Mosek.getnumbarvar(task)==(edge ? 0 : length(blocks)) : Mosek.getnumacc(task)==0) ||
         error("Unaccounted MOSEK scalar columns or conic domains")
     if socwr
         report["original_angle_rows_sha256"] = angle_sha
-        report["operating_cones_sha256"] = verify_socwr_cones!(out,model,column,task)
-        report["operating_cones"] = Mosek.getnumacc(task)
-        report["native_problem_class"] = isempty(blocks) ? "SOCP" : "SDP_WITH_OPERATING_CONES"
+        report["operating_cones_sha256"] = verify_socwr_cones!(out,model,column,task,strength_refs)
+        report["operating_cones"] = 3744
+        report["native_problem_class"] = isempty(blocks) || edge ? "SOCP" : "SDP_WITH_OPERATING_CONES"
+        if edge
+            report["strength_cones"] = length(strength_refs)
+            report["strength_cones_sha256"] = native_sha(joinpath(out,"socwr_strength_cones.json"))
+        end
     end
     objective,constant = G3Readback.coefficients(JuMP.objective_function(model),column)
     Mosek.getobjsense(task)==Mosek.MSK_OBJECTIVE_SENSE_MINIMIZE &&
@@ -437,7 +450,7 @@ function probe_mosek!(out, model, blocks; socwr=false)
         "mapped_original_variables"=>length(domains),"native_file"=>"native.task.gz",
         "native_model_sha256"=>report["native_task_sha256"],
         "objective"=>WeekStrengthAdmission.native_cost(model,native),
-        "psd_verification_status"=>(socwr && isempty(blocks) ? "NOT_APPLICABLE" : "INDEPENDENT_TRIANGLE_CHECK_REQUIRED")))
+        "psd_verification_status"=>(socwr && (isempty(blocks) || edge) ? "NOT_APPLICABLE" : "INDEPENDENT_TRIANGLE_CHECK_REQUIRED")))
 end
 
 function probe_d24_native!(built, output; case_sha256, optimizer=nothing, objective_divisor=1.0)

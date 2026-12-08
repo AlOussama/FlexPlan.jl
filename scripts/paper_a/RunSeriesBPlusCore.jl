@@ -64,7 +64,8 @@ function bplus_registration(path,digest,position)
     elseif target=="G1" && bplus_powerflow(position)=="SOC-WR"
         "SOC_WR_EXACT_OPERATING_CONES_AFFINE_D_GE_ALPHA_P"
     elseif bplus_powerflow(position)=="SOC-WR"
-        target in ("G0","LOCAL") ? "SOC_WR_EXACT_OPERATING_CONES_PSD" :
+        target=="LOCAL" ? "SOC_WR_EXACT_OPERATING_CONES_EDGE_SOC" :
+            target=="G0" ? "SOC_WR_EXACT_OPERATING_CONES_PSD" :
             target=="M0-ALL" ? "SOC_WR_MCCORMICK_OUTER_PLUS_QUALIFIED_POINT" :
             "SOC_WR_INHERITED_FIXED_R"
     elseif target=="BASE" && bplus_powerflow(position)=="LPACC"

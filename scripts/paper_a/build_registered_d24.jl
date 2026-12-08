@@ -127,7 +127,8 @@ function _build_d24_variant(common, chronology, input, target, alpha, integer;
     if reactive
         spec["registered_d24_powerflow"] = pf
     end
-    edge_strength = integer || (pf=="LPACC" && target in ("G0","LOCAL"))
+    edge_strength = integer || (pf=="LPACC" && target in ("G0","LOCAL")) ||
+        (pf=="SOC-WR" && target=="LOCAL")
     route = edge_strength ? FP.ExactEdgeSOCGSCR() : FP.ExactPSDGSCR()
     formulation = if target=="BASE"
         FP.NoGSCR()
