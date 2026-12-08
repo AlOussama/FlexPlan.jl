@@ -157,7 +157,7 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
     domain in ("C","I") || error("expected decision domain C or I")
     (pf=="DCP" && target in ("LOCAL","G0","M0-ALL","G1","G2","L-GERSH")) ||
         (pf=="LPACC" && (target=="BASE" || (domain=="C" && target in ("G1","G0","LOCAL","M0-ALL")))) ||
-        (pf=="SOC-WR" && (target=="BASE" || (domain=="C" && target in ("G1","G0","LOCAL","M0-ALL","G2")))) ||
+        (pf=="SOC-WR" && (target in ("BASE","G1") || (domain=="C" && target in ("G0","LOCAL","M0-ALL","G2")))) ||
         error("unknown nominated B+ D24 target")
     out = realpath(out)
     startswith(uppercase(replace(out,'\\'=>'/')),"E:/") || error("evidence belongs on E:")
@@ -208,6 +208,11 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
             report["original_coordinate_sha256"]=native_sha(path)
         end
         report["operational_identity"] = canonical
+        if pf=="SOC-WR" && domain=="I"
+            canonical.count==90435 &&
+                canonical.sha256=="98f0b3e5b2c599db46d23496beb9f0e2a8c3f2d86834569eb8a741f30047cd87" ||
+                error("SOC-WR-I original operations, domains or objective differ from I-BASE")
+        end
         if pf=="SOC-WR" && domain=="C"
             canonical.count==90435 &&
                 canonical.sha256=="155fd8096c6e4497f6ff0f7eddc2d9a5d02ea827a6c59c78431f0441cf90f565" ||
@@ -229,6 +234,11 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
         report["build_check_wall_s"] = (time_ns()-report["build_start_ns"])/1e9
         probe = probe_d24_native!(built,joinpath(out,"native");case_sha256=case_sha,
             optimizer=options.optimizer,objective_divisor=options.objective_divisor)
+        if pf=="SOC-WR" && domain=="I"
+            probe.receipt["operating_cones_sha256"]=="9cf5a30a32dc25e6fafeb52b3a8dd254868e664278349de6c48eeef4aff8ca7e" &&
+                probe.receipt["original_angle_rows_sha256"]=="1dcdca3a518766a2d70e7ee8cf0508c2c7e5893c189458d74ccab0452bf92352" ||
+                error("SOC-WR-I operating cones or angle rows differ from I-BASE")
+        end
         if pf=="SOC-WR" && domain=="C"
             base_cone_sha = "9cf5a30a32dc25e6fafeb52b3a8dd254868e664278349de6c48eeef4aff8ca7e"
             probe.receipt["original_angle_rows_sha256"]=="1dcdca3a518766a2d70e7ee8cf0508c2c7e5893c189458d74ccab0452bf92352" ||

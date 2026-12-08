@@ -220,7 +220,7 @@ function capture!(directory,model;integer,attempt_id,route,objective_divisor,ide
                     reason = integer ? "MIXED_INTEGER_NO_GLOBAL_MULTIPLIERS" : "NO_DUAL_RESULT"
                     (;written=0,missing=Dict(reason=>1))
                 end
-                native_dual_objective = dual==MOI.NO_SOLUTION ? nothing :
+                native_dual_objective = integer || dual==MOI.NO_SOLUTION ? nothing :
                     optional(() -> MOI.get(backend,MOI.DualObjectiveValue(result)))
                 original_rows = original_constraint_results(original_io,model,backend,result;
                     primal_status=primal,dual_status=dual,integer,objective_divisor,labels)

@@ -26,6 +26,7 @@ const BPLUS_CORE_TARGETS = Dict(
     "P-Q70-D24-LPACC-I-BASE-NA-PSD" => ("I","BASE","gurobi",7200),
     "P-Q70-D24-SOC-WR-C-BASE-NA-PSD" => ("C","BASE","mosek",1800),
     "P-Q70-D24-SOC-WR-I-BASE-NA-PSD" => ("I","BASE","mosek",7200),
+    "P-Q70-D24-SOC-WR-I-G1-A2-PSD" => ("I","G1","mosek",7200),
     "P-Q70-D24-SOC-WR-C-G1-A2-PSD" => ("C","G1","mosek",1800),
     "P-Q70-D24-SOC-WR-C-G0-A2-PSD" => ("C","G0","mosek",1800),
     "P-Q70-D24-SOC-WR-C-LOCAL-A2-PSD" => ("C","LOCAL","mosek",1800),
