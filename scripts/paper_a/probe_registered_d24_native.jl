@@ -379,9 +379,8 @@ function verify_socwr_cones!(out, model, column, task)
 end
 
 function probe_mosek!(out, model, blocks; socwr=false)
-    if socwr
-        isempty(blocks) || error("SOC-WR BASE must have no strength blocks")
-        angle_sha = socwr_angle_rows!(out,model)
+    angle_sha = socwr ? socwr_angle_rows!(out,model) : nothing
+    if socwr && isempty(blocks)
         NativeMOI.Utilities.attach_optimizer(JuMP.backend(model))
         Mosek.writedata(JuMP.unsafe_backend(model).task,joinpath(out,"native.task.gz"))
         report = Dict{String,Any}("native_task_sha256"=>native_sha(joinpath(out,"native.task.gz")),
@@ -415,12 +414,14 @@ function probe_mosek!(out, model, blocks; socwr=false)
     end
     isempty(rows) || error("Actual MOSEK scalar rows differ")
     domains = expected_domains(model)
-    Mosek.getnumvar(task)==length(domains) && (socwr ? Mosek.getnumbarvar(task)==0 : Mosek.getnumacc(task)==0) ||
+    Mosek.getnumvar(task)==length(domains) &&
+        (socwr ? Mosek.getnumbarvar(task)==length(blocks) : Mosek.getnumacc(task)==0) ||
         error("Unaccounted MOSEK scalar columns or conic domains")
     if socwr
+        report["original_angle_rows_sha256"] = angle_sha
         report["operating_cones_sha256"] = verify_socwr_cones!(out,model,column,task)
         report["operating_cones"] = Mosek.getnumacc(task)
-        report["native_problem_class"] = "SOCP"
+        report["native_problem_class"] = isempty(blocks) ? "SOCP" : "SDP_WITH_OPERATING_CONES"
     end
     objective,constant = G3Readback.coefficients(JuMP.objective_function(model),column)
     Mosek.getobjsense(task)==Mosek.MSK_OBJECTIVE_SENSE_MINIMIZE &&
@@ -436,7 +437,7 @@ function probe_mosek!(out, model, blocks; socwr=false)
         "mapped_original_variables"=>length(domains),"native_file"=>"native.task.gz",
         "native_model_sha256"=>report["native_task_sha256"],
         "objective"=>WeekStrengthAdmission.native_cost(model,native),
-        "psd_verification_status"=>(socwr ? "NOT_APPLICABLE" : "INDEPENDENT_TRIANGLE_CHECK_REQUIRED")))
+        "psd_verification_status"=>(socwr && isempty(blocks) ? "NOT_APPLICABLE" : "INDEPENDENT_TRIANGLE_CHECK_REQUIRED")))
 end
 
 function probe_d24_native!(built, output; case_sha256, optimizer=nothing, objective_divisor=1.0)
