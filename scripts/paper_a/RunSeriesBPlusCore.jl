@@ -27,6 +27,8 @@ const BPLUS_CORE_TARGETS = Dict(
     "P-Q70-D24-SOC-WR-C-BASE-NA-PSD" => ("C","BASE","mosek",1800),
     "P-Q70-D24-SOC-WR-I-BASE-NA-PSD" => ("I","BASE","mosek",7200),
     "P-Q70-D24-SOC-WR-I-G1-A2-PSD" => ("I","G1","mosek",7200),
+    "P-Q70-D24-SOC-WR-I-G0-A2-PSD" => ("I","G0","gurobi",7200),
+    "P-Q70-D24-SOC-WR-I-LOCAL-A2-PSD" => ("I","LOCAL","gurobi",7200),
     "P-Q70-D24-SOC-WR-C-G1-A2-PSD" => ("C","G1","mosek",1800),
     "P-Q70-D24-SOC-WR-C-G0-A2-PSD" => ("C","G0","mosek",1800),
     "P-Q70-D24-SOC-WR-C-LOCAL-A2-PSD" => ("C","LOCAL","mosek",1800),
@@ -65,6 +67,8 @@ function bplus_registration(path,digest,position)
         "SOC_WR_EXACT_OPERATING_CONES_NO_STRENGTH"
     elseif target=="G1" && bplus_powerflow(position)=="SOC-WR"
         "SOC_WR_EXACT_OPERATING_CONES_AFFINE_D_GE_ALPHA_P"
+    elseif bplus_powerflow(position)=="SOC-WR" && domain=="I"
+        "SOC_WR_EXACT_OPERATING_QCP_AND_EDGE_SOC"
     elseif bplus_powerflow(position)=="SOC-WR"
         target=="LOCAL" ? "SOC_WR_EXACT_OPERATING_CONES_EDGE_SOC" :
             target=="G0" ? "SOC_WR_EXACT_OPERATING_CONES_PSD" :

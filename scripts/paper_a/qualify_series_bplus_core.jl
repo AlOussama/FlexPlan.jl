@@ -23,7 +23,10 @@ function bplus_reference_options(path, domain, target;pf="DCP")
     # Reuse the effective settings of the corresponding admitted backend and cell size.
     # Reading this receipt does not reuse an old execution ID or reservation.
     lpacc_edge = pf=="LPACC" && target in ("G0","LOCAL")
-    reference = if pf=="SOC-WR"
+    socwr_qcp = pf=="SOC-WR" && domain=="I" && target in ("G0","LOCAL")
+    reference = if socwr_qcp
+        "D24-I-G0-A1"
+    elseif pf=="SOC-WR"
         "D24-C-G0-A1"
     elseif lpacc_edge
         "D24-C-G1-A1"
@@ -37,10 +40,13 @@ function bplus_reference_options(path, domain, target;pf="DCP")
         "D24-$domain-$target-A1"
     end
     cell=JSON.parsefile(path)["cells"][reference]
-    solver=pf=="SOC-WR" || (domain=="C" && target in ("LOCAL","G0") && !lpacc_edge) ?
+    solver=(pf=="SOC-WR" && !socwr_qcp) || (domain=="C" && target in ("LOCAL","G0") && !lpacc_edge) ?
         MosekTools.Optimizer : Gurobi.Optimizer
     settings=copy(cell["production_solver_settings"])
-    if pf=="SOC-WR"
+    if socwr_qcp
+        settings["MIPGap"]=1e-4
+        settings["NumericFocus"]=2
+    elseif pf=="SOC-WR"
         settings["MSK_DPAR_INTPNT_CO_TOL_REL_GAP"]=1e-4
         if domain=="I"
             settings["MSK_DPAR_OPTIMIZER_MAX_TIME"]=7200
@@ -157,7 +163,7 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
     domain in ("C","I") || error("expected decision domain C or I")
     (pf=="DCP" && target in ("LOCAL","G0","M0-ALL","G1","G2","L-GERSH")) ||
         (pf=="LPACC" && (target=="BASE" || (domain=="C" && target in ("G1","G0","LOCAL","M0-ALL")))) ||
-        (pf=="SOC-WR" && (target in ("BASE","G1") || (domain=="C" && target in ("G0","LOCAL","M0-ALL","G2")))) ||
+        (pf=="SOC-WR" && (target in ("BASE","G1","G0","LOCAL") || (domain=="C" && target in ("M0-ALL","G2")))) ||
         error("unknown nominated B+ D24 target")
     out = realpath(out)
     startswith(uppercase(replace(out,'\\'=>'/')),"E:/") || error("evidence belongs on E:")
@@ -235,9 +241,21 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
         probe = probe_d24_native!(built,joinpath(out,"native");case_sha256=case_sha,
             optimizer=options.optimizer,objective_divisor=options.objective_divisor)
         if pf=="SOC-WR" && domain=="I"
-            probe.receipt["operating_cones_sha256"]=="9cf5a30a32dc25e6fafeb52b3a8dd254868e664278349de6c48eeef4aff8ca7e" &&
-                probe.receipt["original_angle_rows_sha256"]=="1dcdca3a518766a2d70e7ee8cf0508c2c7e5893c189458d74ccab0452bf92352" ||
-                error("SOC-WR-I operating cones or angle rows differ from I-BASE")
+            probe.receipt["original_angle_rows_sha256"]=="1dcdca3a518766a2d70e7ee8cf0508c2c7e5893c189458d74ccab0452bf92352" ||
+                error("SOC-WR-I angle rows differ from I-BASE")
+            if target in ("G0","LOCAL")
+                base_cones = joinpath(dirname(out),"P1_C1_SOCWR_I_BASE_NATIVE_01","native","socwr_operating_cones.json")
+                native_sha(base_cones)=="9cf5a30a32dc25e6fafeb52b3a8dd254868e664278349de6c48eeef4aff8ca7e" ||
+                    error("SOC-WR-I BASE cone reference differs")
+                signature(path) = sort!([repr((row["kind"],
+                    [(c["cols"],c["vals"],c["constant"]) for c in row["coordinates"]]))
+                    for row in JSON.parsefile(path)])
+                signature(base_cones)==signature(joinpath(out,"native","socwr_lifted_operating_cones.json")) ||
+                    error("SOC-WR-I lifted operating coefficients differ from BASE")
+            else
+                probe.receipt["operating_cones_sha256"]=="9cf5a30a32dc25e6fafeb52b3a8dd254868e664278349de6c48eeef4aff8ca7e" ||
+                    error("SOC-WR-I operating cones differ from I-BASE")
+            end
         end
         if pf=="SOC-WR" && domain=="C"
             base_cone_sha = "9cf5a30a32dc25e6fafeb52b3a8dd254868e664278349de6c48eeef4aff8ca7e"

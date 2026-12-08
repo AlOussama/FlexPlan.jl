@@ -454,6 +454,42 @@ function probe_mosek!(out, model, blocks; socwr=false)
         "psd_verification_status"=>(socwr && (isempty(blocks) || edge) ? "NOT_APPLICABLE" : "INDEPENDENT_TRIANGLE_CHECK_REQUIRED")))
 end
 
+function lift_socwr_operating_quadratics!(out, model, strength_blocks)
+    strength = Set(ref for block in strength_blocks for ref in block.cones)
+    ledger = NamedTuple[]
+    for (F,S) in JuMP.list_of_constraint_types(model)
+        S <: Union{NativeMOI.SecondOrderCone,NativeMOI.RotatedSecondOrderCone} || continue
+        rotated = S <: NativeMOI.RotatedSecondOrderCone
+        heads = rotated ? 2 : 1
+        for ref in JuMP.all_constraints(model,F,S)
+            ref in strength && continue
+            obj = JuMP.constraint_object(ref)
+            dimension = length(obj.func)
+            dimension==(rotated ? 4 : 3) || error("Unexpected SOC-WR operating cone dimension")
+            coordinates = map(obj.func) do coordinate
+                cols,constant = G3Readback.coefficients(convert(JuMP.AffExpr,coordinate),v->JuMP.index(v).value)
+                terms = sort!(collect(cols);by=first)
+                (;cols=first.(terms),vals=last.(terms),constant)
+            end
+            y = JuMP.@variable(model,[1:dimension])
+            for k in 1:dimension
+                k<=heads && JuMP.set_lower_bound(y[k],0.)
+                JuMP.@constraint(model,y[k]==obj.func[k])
+            end
+            head = rotated ? 2*y[1]*y[2] : y[1]^2
+            JuMP.@constraint(model,sum(y[k]^2 for k in (heads+1):dimension)<=head)
+            push!(ledger,(;kind=rotated ? "RSOC" : "SOC",coordinates,
+                lift_indices=[JuMP.index(v).value for v in y]))
+            JuMP.delete(model,ref)
+        end
+    end
+    count(row->row.kind=="SOC",ledger)==2496 && count(row->row.kind=="RSOC",ledger)==1248 ||
+        error("Incorrect SOC-WR operating cone lift roster")
+    path = joinpath(out,"socwr_lifted_operating_cones.json")
+    native_json(path,ledger)
+    return native_sha(path)
+end
+
 function probe_d24_native!(built, output; case_sha256, optimizer=nothing, objective_divisor=1.0)
     parent = realpath(dirname(abspath(output)))
     Sys.iswindows() && startswith(uppercase(replace(parent,'\\'=>'/')),"E:/") ||
@@ -474,20 +510,32 @@ function probe_d24_native!(built, output; case_sha256, optimizer=nothing, object
     conic = built.target in ("G0","LOCAL")
     lpacc = hasproperty(built,:pf) && built.pf=="LPACC"
     socwr = hasproperty(built,:pf) && built.pf=="SOC-WR"
-    backend = socwr || (conic && !built.integer && !lpacc) ? :mosek : :gurobi
+    socwr_qcp = socwr && conic && built.integer
+    backend = (socwr && !socwr_qcp) || (conic && !built.integer && !lpacc) ? :mosek : :gurobi
     opt = isnothing(optimizer) ? NativeG3Solver.optimizer(;backend) : optimizer
     NativeG3Solver.is_native(opt) && NativeG3Solver.backend_name(opt)==(backend==:mosek ? "MOSEK" : "Gurobi") ||
         error("Native probe optimizer does not support this registered route")
     start = time_ns()
+    angle_sha = socwr_qcp ? socwr_angle_rows!(out,model) : nothing
+    operating_lift_sha = socwr_qcp ? lift_socwr_operating_quadratics!(out,model,blocks) : nothing
     JuMP.set_optimizer(model,opt)
-    explicit_quadratics=built.target=="L-COL" || lpacc
+    explicit_quadratics=built.target=="L-COL" || lpacc || socwr_qcp
     quadratic_coordinate_path=lpacc ? joinpath(out,"original_quadratic_coordinates.json") : nothing
     report = backend == :gurobi ? probe_gurobi!(out,model,conic ? blocks : [],opt;
         explicit_quadratics,quadratic_coordinate_path) :
         probe_mosek!(out,model,conic ? blocks : [];socwr)
     native = JuMP.unsafe_backend(model)
     if socwr && built.integer
-        report["native_problem_class"] = "MISOCP"
+        report["native_problem_class"] = socwr_qcp ? "MIQCP" : "MISOCP"
+    end
+    if socwr_qcp
+        report["original_angle_rows_sha256"] = angle_sha
+        report["operating_lift_sha256"] = operating_lift_sha
+        report["explicit_quadratic_rows"]==3744 || error("Incomplete SOC-WR operating QCP roster")
+        qcp_class, mip_class = Ref{Cint}(), Ref{Cint}()
+        G3Readback.ok(Gurobi.GRBgetintattr(native,"IsQCP",qcp_class))
+        G3Readback.ok(Gurobi.GRBgetintattr(native,"IsMIP",mip_class))
+        qcp_class[]==1 && mip_class[]==1 || error("SOC-WR exact lift must be a native MIQCP")
     end
     meta = Dict("optimization_performed"=>false,"backend"=>string(backend),
         "status"=>backend==:mosek && !socwr ? "SCALAR_NATIVE_PASS_PSD_INDEPENDENT_CHECK_PENDING" : "SCOPED_NATIVE_TRANSMISSION_PASS",
