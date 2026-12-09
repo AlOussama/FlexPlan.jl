@@ -23,7 +23,7 @@ function bplus_reference_options(path, domain, target;pf="DCP")
     # Reuse the effective settings of the corresponding admitted backend and cell size.
     # Reading this receipt does not reuse an old execution ID or reservation.
     lpacc_edge = pf=="LPACC" && target in ("G0","LOCAL")
-    socwr_qcp = pf=="SOC-WR" && domain=="I" && target in ("G0","LOCAL")
+    socwr_qcp = pf=="SOC-WR" && domain=="I" && target in ("G0","LOCAL","M0-ALL","G2")
     reference = if socwr_qcp
         "D24-I-G0-A1"
     elseif pf=="SOC-WR"
@@ -163,7 +163,7 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
     domain in ("C","I") || error("expected decision domain C or I")
     (pf=="DCP" && target in ("LOCAL","G0","M0-ALL","G1","G2","L-GERSH")) ||
         (pf=="LPACC" && (target=="BASE" || (domain=="C" && target in ("G1","G0","LOCAL","M0-ALL")))) ||
-        (pf=="SOC-WR" && (target in ("BASE","G1","G0","LOCAL") || (domain=="C" && target in ("M0-ALL","G2")))) ||
+        (pf=="SOC-WR" && target in ("BASE","G1","G0","LOCAL","M0-ALL","G2")) ||
         error("unknown nominated B+ D24 target")
     out = realpath(out)
     startswith(uppercase(replace(out,'\\'=>'/')),"E:/") || error("evidence belongs on E:")
@@ -243,7 +243,7 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
         if pf=="SOC-WR" && domain=="I"
             probe.receipt["original_angle_rows_sha256"]=="1dcdca3a518766a2d70e7ee8cf0508c2c7e5893c189458d74ccab0452bf92352" ||
                 error("SOC-WR-I angle rows differ from I-BASE")
-            if target in ("G0","LOCAL")
+            if target in ("G0","LOCAL","M0-ALL","G2")
                 base_cones = joinpath(dirname(out),"P1_C1_SOCWR_I_BASE_NATIVE_01","native","socwr_operating_cones.json")
                 native_sha(base_cones)=="9cf5a30a32dc25e6fafeb52b3a8dd254868e664278349de6c48eeef4aff8ca7e" ||
                     error("SOC-WR-I BASE cone reference differs")

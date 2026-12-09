@@ -510,14 +510,14 @@ function probe_d24_native!(built, output; case_sha256, optimizer=nothing, object
     conic = built.target in ("G0","LOCAL")
     lpacc = hasproperty(built,:pf) && built.pf=="LPACC"
     socwr = hasproperty(built,:pf) && built.pf=="SOC-WR"
-    socwr_qcp = socwr && conic && built.integer
+    socwr_qcp = socwr && built.integer && built.target in ("G0","LOCAL","M0-ALL","G2")
     backend = (socwr && !socwr_qcp) || (conic && !built.integer && !lpacc) ? :mosek : :gurobi
     opt = isnothing(optimizer) ? NativeG3Solver.optimizer(;backend) : optimizer
     NativeG3Solver.is_native(opt) && NativeG3Solver.backend_name(opt)==(backend==:mosek ? "MOSEK" : "Gurobi") ||
         error("Native probe optimizer does not support this registered route")
     start = time_ns()
     angle_sha = socwr_qcp ? socwr_angle_rows!(out,model) : nothing
-    operating_lift_sha = socwr_qcp ? lift_socwr_operating_quadratics!(out,model,blocks) : nothing
+    operating_lift_sha = socwr_qcp ? lift_socwr_operating_quadratics!(out,model,conic ? blocks : []) : nothing
     JuMP.set_optimizer(model,opt)
     explicit_quadratics=built.target=="L-COL" || lpacc || socwr_qcp
     quadratic_coordinate_path=lpacc ? joinpath(out,"original_quadratic_coordinates.json") : nothing
