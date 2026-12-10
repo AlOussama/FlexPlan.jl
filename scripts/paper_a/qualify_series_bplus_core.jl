@@ -23,8 +23,9 @@ function bplus_reference_options(path, domain, target;pf="DCP")
     # Reuse the effective settings of the corresponding admitted backend and cell size.
     # Reading this receipt does not reuse an old execution ID or reservation.
     lpacc_edge = pf=="LPACC" && target in ("G0","LOCAL")
+    lpacc_integer_strength = pf=="LPACC" && domain=="I" && target!="BASE"
     socwr_qcp = pf=="SOC-WR" && domain=="I" && target in ("G0","LOCAL","M0-ALL","G2")
-    reference = if socwr_qcp
+    reference = if socwr_qcp || lpacc_integer_strength
         "D24-I-G0-A1"
     elseif pf=="SOC-WR"
         "D24-C-G0-A1"
@@ -43,7 +44,7 @@ function bplus_reference_options(path, domain, target;pf="DCP")
     solver=(pf=="SOC-WR" && !socwr_qcp) || (domain=="C" && target in ("LOCAL","G0") && !lpacc_edge) ?
         MosekTools.Optimizer : Gurobi.Optimizer
     settings=copy(cell["production_solver_settings"])
-    if socwr_qcp
+    if socwr_qcp || lpacc_integer_strength
         settings["MIPGap"]=1e-4
         settings["NumericFocus"]=2
     elseif pf=="SOC-WR"
@@ -57,7 +58,7 @@ function bplus_reference_options(path, domain, target;pf="DCP")
         settings["QCPDual"]=1
     end
     # Use the largest binary divisor that keeps the smallest D24 cost (365) above the native floor.
-    divisor = pf=="SOC-WR" || (pf=="LPACC" && domain=="C" && target!="BASE") ? 2.0^16 : cell["objective_divisor"]
+    divisor = pf=="SOC-WR" || (pf=="LPACC" && target!="BASE") ? 2.0^16 : cell["objective_divisor"]
     return (;optimizer=JuMP.optimizer_with_attributes(solver,settings...),
         objective_divisor=divisor,settings_reference_sha256=BPLUS_REFERENCE_SETTINGS_SHA)
 end
@@ -162,7 +163,7 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
                             pf="DCP", prepared_case_path=config["case"])
     domain in ("C","I") || error("expected decision domain C or I")
     (pf=="DCP" && target in ("LOCAL","G0","M0-ALL","G1","G2","L-GERSH")) ||
-        (pf=="LPACC" && (target=="BASE" || (domain=="C" && target in ("G1","G0","LOCAL","M0-ALL","G2")))) ||
+        (pf=="LPACC" && target in ("BASE","G1","G0","LOCAL","M0-ALL","G2")) ||
         (pf=="SOC-WR" && target in ("BASE","G1","G0","LOCAL","M0-ALL","G2")) ||
         error("unknown nominated B+ D24 target")
     out = realpath(out)
@@ -190,7 +191,7 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
             for row in values(PM.con(built.pm,nw,:gscr_gershgorin_sufficient))] : ()
         original_count = if pf=="DCP"
             BPLUS_BASE_COLUMNS
-        elseif pf=="LPACC" && domain=="C"
+        elseif pf=="LPACC"
             BPLUS_LPACC_BASE_COLUMNS
         elseif pf=="SOC-WR"
             BPLUS_SOCWR_BASE_COLUMNS
@@ -203,10 +204,11 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
                 error("operational constraints, original domains or objective differ from BASE")
         else
             length(built.expansion.projects)==74 || error("AC model requires the original expansion")
-            if pf=="LPACC" && domain=="C"
-                canonical.count==86859 &&
-                    canonical.sha256=="4666771eefcdc710811016e8e4c2c3909ae5ce7acb26b4349864502712624007" ||
-                    error("continuous LPACC operating and objective coefficients differ from BASE")
+            if pf=="LPACC"
+                base_sha = domain=="C" ? "4666771eefcdc710811016e8e4c2c3909ae5ce7acb26b4349864502712624007" :
+                    "7da39577a1fe2c2461b2b2f19b67e07a29a2c11463df468ad15bd18e6b815491"
+                canonical.count==86859 && canonical.sha256==base_sha ||
+                    error("LPACC operating rows, original domains or objective differ from BASE")
             end
             coordinates=RegisteredD24Evidence.original_coordinates(built)
             path=joinpath(out,"original_variable_coordinates.csv")
@@ -275,7 +277,7 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
                     error("SOC-WR native operating cones differ from BASE")
             end
         end
-        if pf=="LPACC" && domain=="C"
+        if pf=="LPACC"
             probe.receipt["explicit_quadratic_rows"]==3744 &&
                 probe.receipt["original_quadratic_coordinate_sha256"]==BPLUS_LPACC_BASE_QC_SHA ||
                 error("LPACC operating quadratic rows differ from BASE")

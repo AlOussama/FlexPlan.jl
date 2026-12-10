@@ -25,6 +25,11 @@ const BPLUS_CORE_TARGETS = Dict(
     "P-Q70-D24-LPACC-C-M0-ALL-A2-PSD" => ("C","M0-ALL","gurobi",1800),
     "P-Q70-D24-LPACC-C-G2-A2-PSD" => ("C","G2","gurobi",1800),
     "P-Q70-D24-LPACC-I-BASE-NA-PSD" => ("I","BASE","gurobi",7200),
+    "P-Q70-D24-LPACC-I-G1-A2-PSD" => ("I","G1","gurobi",7200),
+    "P-Q70-D24-LPACC-I-G0-A2-PSD" => ("I","G0","gurobi",7200),
+    "P-Q70-D24-LPACC-I-LOCAL-A2-PSD" => ("I","LOCAL","gurobi",7200),
+    "P-Q70-D24-LPACC-I-M0-ALL-A2-PSD" => ("I","M0-ALL","gurobi",7200),
+    "P-Q70-D24-LPACC-I-G2-A2-PSD" => ("I","G2","gurobi",7200),
     "P-Q70-D24-SOC-WR-C-BASE-NA-PSD" => ("C","BASE","mosek",1800),
     "P-Q70-D24-SOC-WR-I-BASE-NA-PSD" => ("I","BASE","mosek",7200),
     "P-Q70-D24-SOC-WR-I-G1-A2-PSD" => ("I","G1","mosek",7200),
@@ -86,7 +91,7 @@ function bplus_registration(path,digest,position)
     elseif target in ("G0","LOCAL") && bplus_powerflow(position)=="LPACC"
         "LPACC_QCP_EXACT_COMPLETE_EDGE_SOC"
     elseif target=="M0-ALL" && bplus_powerflow(position)=="LPACC"
-        "LPACC_QCP_MCCORMICK_OUTER_PLUS_QUALIFIED_POINT"
+        domain=="I" ? "LPACC_QCP_EXACT_COUNT_BITS" : "LPACC_QCP_MCCORMICK_OUTER_PLUS_QUALIFIED_POINT"
     elseif target=="G2" && bplus_powerflow(position)=="LPACC"
         "LPACC_QCP_INHERITED_FIXED_R"
     elseif target=="G1"
