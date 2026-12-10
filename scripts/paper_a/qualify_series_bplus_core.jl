@@ -162,7 +162,7 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
                             pf="DCP", prepared_case_path=config["case"])
     domain in ("C","I") || error("expected decision domain C or I")
     (pf=="DCP" && target in ("LOCAL","G0","M0-ALL","G1","G2","L-GERSH")) ||
-        (pf=="LPACC" && (target=="BASE" || (domain=="C" && target in ("G1","G0","LOCAL","M0-ALL")))) ||
+        (pf=="LPACC" && (target=="BASE" || (domain=="C" && target in ("G1","G0","LOCAL","M0-ALL","G2")))) ||
         (pf=="SOC-WR" && target in ("BASE","G1","G0","LOCAL","M0-ALL","G2")) ||
         error("unknown nominated B+ D24 target")
     out = realpath(out)
@@ -311,7 +311,7 @@ if abspath(PROGRAM_FILE)==@__FILE__
         error("Usage: qualify_series_bplus_core.jl FROZEN_S2_INPUT_CONFIG C|I TARGET E_OUTPUT [FROZEN_SETTINGS_REFERENCE] [LOCAL_FIXED_REFERENCE]")
     if length(ARGS)==7 && ARGS[7]=="SOC-WR"
         qualify_bplus_core(JSON.parsefile(ARGS[1]),ARGS[2:5]...;pf=ARGS[7],prepared_case_path=ARGS[6])
-    elseif length(ARGS)==6 && ARGS[3] in ("BASE","G1","G0","LOCAL","M0-ALL") &&
+    elseif length(ARGS)==6 && ARGS[3] in ("BASE","G1","G0","LOCAL","M0-ALL","G2") &&
             endswith(lowercase(ARGS[6]), "case.json")
         qualify_bplus_core(JSON.parsefile(ARGS[1]),ARGS[2:5]...;pf="LPACC",prepared_case_path=ARGS[6])
     else

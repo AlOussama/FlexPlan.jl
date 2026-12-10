@@ -23,6 +23,7 @@ const BPLUS_CORE_TARGETS = Dict(
     "P-Q70-D24-LPACC-C-G0-A2-PSD" => ("C","G0","gurobi",1800),
     "P-Q70-D24-LPACC-C-LOCAL-A2-PSD" => ("C","LOCAL","gurobi",1800),
     "P-Q70-D24-LPACC-C-M0-ALL-A2-PSD" => ("C","M0-ALL","gurobi",1800),
+    "P-Q70-D24-LPACC-C-G2-A2-PSD" => ("C","G2","gurobi",1800),
     "P-Q70-D24-LPACC-I-BASE-NA-PSD" => ("I","BASE","gurobi",7200),
     "P-Q70-D24-SOC-WR-C-BASE-NA-PSD" => ("C","BASE","mosek",1800),
     "P-Q70-D24-SOC-WR-I-BASE-NA-PSD" => ("I","BASE","mosek",7200),
@@ -86,6 +87,8 @@ function bplus_registration(path,digest,position)
         "LPACC_QCP_EXACT_COMPLETE_EDGE_SOC"
     elseif target=="M0-ALL" && bplus_powerflow(position)=="LPACC"
         "LPACC_QCP_MCCORMICK_OUTER_PLUS_QUALIFIED_POINT"
+    elseif target=="G2" && bplus_powerflow(position)=="LPACC"
+        "LPACC_QCP_INHERITED_FIXED_R"
     elseif target=="G1"
         "AFFINE_D_GE_ALPHA_P"
     elseif target=="G2"
