@@ -283,6 +283,8 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
     seconds isa Integer && !(seconds isa Bool) && 0<seconds<=cap ||
         error("case limit exceeds the B+ cell")
     settings=gate["production_solver_settings"]
+    jsonl_encoding=get(gate,"result_jsonl_encoding","jsonl")
+    jsonl_encoding in ("jsonl","jsonl+gzip") || error("Unqualified B+ result encoding")
     check_d24_settings(settings,backend,integer,seconds;allow_mosek_integer=pf=="SOC-WR" && integer)
     threads = settings[backend=="mosek" ? "MSK_IPAR_NUM_THREADS" : "Threads"]
     threads==1 || error("B+ requires one solver thread")
@@ -402,7 +404,7 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
         export_start=time_ns()
         try
             SeriesBPlusResultEvidence.capture!(attempt,model;integer,attempt_id=position,
-                route=gate["route"],objective_divisor,identity,labels=bplus_labels(built))
+                route=gate["route"],objective_divisor,identity,labels=bplus_labels(built),jsonl_encoding)
             JuMP.has_values(model) && RegisteredD24Evidence.export_point!(attempt,built,position;allow_bplus_d=pf!="QCRM")
         catch e
             native_json(joinpath(attempt,"export_failure.json"),Dict("error"=>sprint(showerror,e),

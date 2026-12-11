@@ -5,6 +5,7 @@ import JuMP
 import Mosek
 import MosekTools
 import Gurobi
+import CSV
 using SHA
 
 const MOI = JuMP.MOI
@@ -193,7 +194,45 @@ function original_constraint_results(io,model,backend,result;primal_status,dual_
     return (;written,directly_mapped)
 end
 
-function capture!(directory,model;integer,attempt_id,route,objective_divisor,identity,labels=Dict())
+function open_result_stream(f,path,compressed)
+    open(path,"w") do raw
+        compressed || return f(raw)
+        io = CSV.CodecZlib.GzipCompressorStream(raw)
+        try
+            write(io) # Emit a complete gzip member even for an empty result.
+            return f(io)
+        finally
+            close(io)
+        end
+    end
+end
+
+function gzip_result_identity(path)
+    digest = SHA.SHA2_256_CTX()
+    bytes = rows = 0
+    open(path) do raw
+        io = CSV.CodecZlib.GzipDecompressorStream(raw)
+        buffer = Vector{UInt8}(undef,1<<20)
+        try
+            while !eof(io)
+                n = readbytes!(io,buffer)
+                block = @view buffer[1:n]
+                SHA.update!(digest,block)
+                rows += count(==(0x0a),block)
+                bytes += n
+            end
+        finally
+            close(io)
+        end
+    end
+    return (;file=basename(path),encoding="jsonl+gzip",stored_sha256=open(x->bytes2hex(sha256(x)),path),
+        decoded_sha256=bytes2hex(SHA.digest!(digest)),decoded_bytes=bytes,rows)
+end
+
+function capture!(directory,model;integer,attempt_id,route,objective_divisor,identity,labels=Dict(),
+                  jsonl_encoding="jsonl")
+    jsonl_encoding in ("jsonl","jsonl+gzip") || error("Unknown B+ result stream encoding")
+    compressed = jsonl_encoding=="jsonl+gzip"
     backend = JuMP.unsafe_backend(model)
     model_id = (;attempt_id,route,integer,objective_divisor,identity)
     termination=JuMP.termination_status(model)
@@ -213,14 +252,15 @@ function capture!(directory,model;integer,attempt_id,route,objective_divisor,ide
         "native_result_count"=>JuMP.result_count(model),"results"=>Any[],
         "dual_scope"=>"AS_RETURNED_BY_NATIVE_MOI_SOLVED_OBJECTIVE_SCALE",
         "no_result_dual_reason"=>integer ? "MIXED_INTEGER_NO_GLOBAL_MULTIPLIERS" : "NO_DUAL_RESULT")
-    dual_path = joinpath(directory,"native_constraint_dual.jsonl")
-    primal_path = joinpath(directory,"jump_variable_primal.jsonl")
-    original_path = joinpath(directory,"original_constraint_result.jsonl")
+    suffix = compressed ? ".jsonl.gz" : ".jsonl"
+    dual_path = joinpath(directory,"native_constraint_dual"*suffix)
+    primal_path = joinpath(directory,"jump_variable_primal"*suffix)
+    original_path = joinpath(directory,"original_constraint_result"*suffix)
     path = joinpath(directory,"result_availability.json")
     any(ispath,(dual_path,primal_path,original_path,path)) && error("result evidence already exists")
-    open(dual_path,"w") do dual_io
-        open(primal_path,"w") do primal_io
-            open(original_path,"w") do original_io
+    open_result_stream(dual_path,compressed) do dual_io
+        open_result_stream(primal_path,compressed) do primal_io
+            open_result_stream(original_path,compressed) do original_io
             for result in 1:summary["native_result_count"]
                 primal = JuMP.primal_status(model;result)
                 dual = JuMP.dual_status(model;result)
@@ -252,8 +292,14 @@ function capture!(directory,model;integer,attempt_id,route,objective_divisor,ide
             end
         end
     end
-    for data_path in (dual_path,primal_path,original_path)
-        summary[basename(data_path)*"_sha256"] = open(io -> bytes2hex(sha256(io)),data_path)
+    if compressed
+        streams = ("native_constraint_dual"=>dual_path,"jump_variable_primal"=>primal_path,
+            "original_constraint_result"=>original_path)
+        summary["result_streams"] = Dict(name=>gzip_result_identity(file) for (name,file) in streams)
+    else
+        for data_path in (dual_path,primal_path,original_path)
+            summary[basename(data_path)*"_sha256"] = open(io -> bytes2hex(sha256(io)),data_path)
+        end
     end
     open(path,"w") do io
         jsonline(io,summary)
