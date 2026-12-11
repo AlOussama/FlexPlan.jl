@@ -490,11 +490,14 @@ function lift_socwr_operating_quadratics!(out, model, strength_blocks)
     return native_sha(path)
 end
 
-function probe_d24_native!(built, output; case_sha256, optimizer=nothing, objective_divisor=1.0)
+function probe_d24_native!(built, output; case_sha256, optimizer=nothing, objective_divisor=1.0,
+                           allow_bplus_d=false)
     parent = realpath(dirname(abspath(output)))
-    Sys.iswindows() && startswith(uppercase(replace(parent,'\\'=>'/')),"E:/") ||
-        error("Resolved output parent must be on E:")
-    diskstat(parent).available >= 1_000_000_000 || error("Insufficient E: disk space for native evidence")
+    drive_prefix = allow_bplus_d ?
+        "D:/RESEARCHRESULTS/FLEXPLAN_UC_GSCR/M2A_S3_S4_BPLUS_669D01D_20261205/" : "E:/"
+    Sys.iswindows() && startswith(uppercase(replace(parent,'\\'=>'/')),drive_prefix) ||
+        error("Resolved native output parent is outside the authorized location")
+    diskstat(parent).available >= 1_000_000_000 || error("Insufficient disk space for native evidence")
     out = joinpath(parent,basename(output))
     mkdir(out)
     model = built.pm.model

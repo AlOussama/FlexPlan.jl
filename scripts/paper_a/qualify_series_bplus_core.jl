@@ -167,8 +167,10 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
         (pf=="SOC-WR" && target in ("BASE","G1","G0","LOCAL","M0-ALL","G2")) ||
         error("unknown nominated B+ D24 target")
     out = realpath(out)
-    startswith(uppercase(replace(out,'\\'=>'/')),"E:/") || error("evidence belongs on E:")
-    diskstat(out).available >= 8 * 2^30 || error("insufficient E: headroom")
+    startswith(uppercase(replace(out,'\\'=>'/')),
+        "D:/RESEARCHRESULTS/FLEXPLAN_UC_GSCR/M2A_S3_S4_BPLUS_669D01D_20261205/") ||
+        error("qualification evidence must be inside the D: B+ account")
+    diskstat(out).available >= 8 * 2^30 || error("insufficient D: headroom")
     preflight_path = joinpath(out,"preflight.json")
     ispath(preflight_path) && error("qualification directory is already in use")
     options=bplus_reference_options(settings_path,domain,target;pf)
@@ -241,7 +243,7 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
         end
         report["build_check_wall_s"] = (time_ns()-report["build_start_ns"])/1e9
         probe = probe_d24_native!(built,joinpath(out,"native");case_sha256=case_sha,
-            optimizer=options.optimizer,objective_divisor=options.objective_divisor)
+            optimizer=options.optimizer,objective_divisor=options.objective_divisor,allow_bplus_d=true)
         if pf=="SOC-WR" && domain=="I"
             probe.receipt["original_angle_rows_sha256"]=="1dcdca3a518766a2d70e7ee8cf0508c2c7e5893c189458d74ccab0452bf92352" ||
                 error("SOC-WR-I angle rows differ from I-BASE")

@@ -5,6 +5,8 @@ using Dates: now, UTC
 const BPLUS_AUTHORITY = "669d01d26705a3653a3ee7540041b3f095054ba2"
 const BPLUS_REGISTER_BLOB = "31f84f509ac4bf4582436ce680b1fd609fea2755"
 const BPLUS_CORE_ACCOUNT = "M2A_S3_S4_BPLUS_669D01D_20261205"
+const BPLUS_LEGACY_ROOT = "E:/ResearchResults/FlexPlan_UC_GSCR/" * BPLUS_CORE_ACCOUNT
+const BPLUS_NEW_ROOT = "D:/ResearchResults/FlexPlan_UC_GSCR/" * BPLUS_CORE_ACCOUNT
 const BPLUS_CORE_TARGETS = Dict(
     "P-Q70-D24-DCP-C-LOCAL-A2-PSD-EXACT_PSD" => ("C","LOCAL","mosek",1800),
     "P-Q70-D24-DCP-C-G0-A2-PSD-EXACT_PSD" => ("C","G0","mosek",1800),
@@ -138,12 +140,19 @@ function verify_bplus_execution_sources(gate)
         error("B+ Julia environment differs from T-FREEZE")
 end
 
-function bplus_reservation_budget(ledger,position,seconds,published)
-    ispath(joinpath(ledger,position)) && error("B+ attempt already reserved")
+function bplus_reservation_budget(legacy_ledger,ledger,position,seconds,published)
+    legacy_ids = readdir(legacy_ledger)
+    length(legacy_ids)==31 || error("historical B+ ledger must retain 31 positions")
+    attempts = [(id,root) for root in (legacy_ledger,ledger) for id in readdir(root)]
+    ids = first.(attempts)
+    length(unique(ids))==length(ids) && Set(ids)==Set(keys(published)) ||
+        error("B+ publication roster differs from the two on-disk ledgers")
+    position in ids && error("B+ attempt already reserved")
     totals = Dict(stage=>0.0 for stage in keys(BPLUS_IMPLEMENTED_WAVE_CAPS))
-    for id in readdir(ledger)
+    for (id,root) in attempts
         _,_,_,cap = BPLUS_CORE_TARGETS[id]
-        attempt = joinpath(ledger,id)
+        attempt = realpath(joinpath(root,id))
+        dirname(attempt)==root || error("B+ attempt is outside its ledger")
         reservation = JSON.parsefile(joinpath(attempt,"attempt.json"))
         reservation["candidate_id"]==id && 0<reservation["limit_s"]<=cap ||
             error("invalid B+ reservation")
@@ -167,6 +176,7 @@ function bplus_reservation_budget(ledger,position,seconds,published)
             continue
         end
         completed = JSON.parsefile(terminal)
+        completed["candidate_id"]==id || error("B+ terminal candidate differs")
         elapsed = completed["optimizer_wall_s"]
         elapsed isa Real && !(elapsed isa Bool) && isfinite(elapsed) && elapsed>=0 ||
             error("invalid B+ measured solver wall")
@@ -181,16 +191,17 @@ function bplus_reservation_budget(ledger,position,seconds,published)
         sum(values(totals))+seconds <= 273600 || error("B+ wave or account wall allowance exhausted")
 end
 
-function bplus_disk_state(root)
+function bplus_disk_state(root,legacy_root)
     retained = sum(filesize(joinpath(directory,name))
-        for (directory,_,names) in walkdir(root) for name in names;init=0)
+        for custody in (root,legacy_root)
+        for (directory,_,names) in walkdir(custody) for name in names;init=0)
     return (;retained_bytes=retained,available_bytes=diskstat(root).available)
 end
 
-function check_bplus_disk(root)
-    state=bplus_disk_state(root)
+function check_bplus_disk(root,legacy_root)
+    state=bplus_disk_state(root,legacy_root)
     state.retained_bytes < 24 * 2^30 && state.available_bytes >= 8 * 2^30 ||
-        error("B+ retention or E: headroom limit reached")
+        error("B+ combined retention or D: headroom limit reached")
     return state
 end
 
@@ -254,10 +265,13 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
     threads = settings[backend=="mosek" ? "MSK_IPAR_NUM_THREADS" : "Threads"]
     threads==1 || error("B+ requires one solver thread")
     root = realpath(root)
-    startswith(uppercase(replace(root,'\\'=>'/')),"E:/") &&
-        basename(root)==BPLUS_CORE_ACCOUNT && root==realpath(gate["production_root"]) ||
+    root==realpath(BPLUS_NEW_ROOT)==realpath(gate["production_root"]) &&
+        startswith(uppercase(replace(root,'\\'=>'/')),"D:/") ||
         error("wrong B+ custody root")
-    disk_before=check_bplus_disk(root)
+    legacy_root=realpath(BPLUS_LEGACY_ROOT)
+    startswith(uppercase(replace(legacy_root,'\\'=>'/')),"E:/") ||
+        error("wrong B+ historical custody root")
+    disk_before=check_bplus_disk(root,legacy_root)
     monitor_out = realpath(ENV["PAPER_A_BPLUS_MEASURED_OUTPUT"])
     startswith(uppercase(replace(monitor_out,'\\'=>'/')),uppercase(replace(root,'\\'=>'/'))*"/") &&
         isfile(joinpath(monitor_out,"resource_samples.csv")) || error("B+ run must be measured inside its custody root")
@@ -265,11 +279,15 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
     monitor_session=JSON.parsefile(monitor_session_path)
     monitor_session["schema"]=="paper_a.series_bplus.monitor_session.v1" &&
         monitor_session["root_pid"]==getpid() || error("B+ monitor process identity differs")
-    lock=joinpath(root,"production_active")
+    # Keep one account-wide lock at the existing control location.
+    lock=joinpath(legacy_root,"production_active")
     mkdir(lock)
     try
-        ledger=mkpath(joinpath(root,"BPLUS_CORE_ATTEMPTS"))
-        bplus_reservation_budget(ledger,position,seconds,gate["prior_attempt_publications"])
+        ledger=realpath(mkpath(joinpath(root,"BPLUS_CORE_ATTEMPTS")))
+        legacy_ledger=realpath(joinpath(legacy_root,"BPLUS_CORE_ATTEMPTS"))
+        dirname(ledger)==root && dirname(legacy_ledger)==legacy_root ||
+            error("B+ ledger is outside its custody root")
+        bplus_reservation_budget(legacy_ledger,ledger,position,seconds,gate["prior_attempt_publications"])
         # Build/attach before charging the new one-attempt production account.
         audit = mktempdir(root;prefix="BPLUS_PREFLIGHT_",cleanup=false)
         source_sha=gate["source_case_sha256"]
@@ -285,7 +303,7 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
         optimizer = JuMP.optimizer_with_attributes(backend=="mosek" ? MosekTools.Optimizer : Gurobi.Optimizer,settings...)
         objective_divisor = gate["objective_divisor"]
         (;model,receipt) = probe_d24_native!(built,joinpath(audit,"native");
-            case_sha256=source_sha,optimizer,objective_divisor)
+            case_sha256=source_sha,optimizer,objective_divisor,allow_bplus_d=true)
         for key in ("native_model_content_sha256","native_model_content_hash_scheme","column_map_sha256",
                     "solver_version","backend","native_settings","objective_divisor")
             receipt[key]==gate[key] || error("fresh native B+ readback differs: $key")
@@ -296,7 +314,7 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
             error("B+ native solver library differs")
         all(JuMP.get_optimizer_attribute(model,key)==value for (key,value) in settings) ||
             error("B+ effective solver setting differs")
-        disk_presolve=check_bplus_disk(root)
+        disk_presolve=check_bplus_disk(root,legacy_root)
         attach_done = time_ns()
         attempt = joinpath(ledger,position)
         mkdir(attempt)
@@ -356,12 +374,12 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
                 "candidate_id"=>position,"build_start_utc"=>build_start_utc,"build_end_utc"=>build_end_utc,
                 "optimizer_start_utc"=>termination["optimizer_start_utc"],
                 "optimizer_end_utc"=>termination["optimizer_end_utc"]))
-            native_json(joinpath(attempt,"disk_after_export.json"),bplus_disk_state(root))
+            native_json(joinpath(attempt,"disk_after_export.json"),bplus_disk_state(root,legacy_root))
             names=readdir(attempt)
             native_json(joinpath(attempt,"raw_output_sha256.json"),Dict(
                 name=>native_sha(joinpath(attempt,name)) for name in names if isfile(joinpath(attempt,name))))
         end
-        check_bplus_disk(root)
+        check_bplus_disk(root,legacy_root)
         isnothing(solver_error) || error("B+ solver error, attempt retained: $solver_error")
     finally
         rm(lock)

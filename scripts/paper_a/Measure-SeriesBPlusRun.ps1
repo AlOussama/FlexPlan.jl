@@ -34,9 +34,10 @@ function Get-BPlusPhasePeak($Samples, $Start, $Stop) {
 }
 
 $out = (Resolve-Path -LiteralPath $OutputDirectory).ProviderPath
-if ([IO.Path]::GetPathRoot($out) -ine 'E:\') { throw 'B+ results belong on E:' }
-$volume = Get-Volume -DriveLetter E
-if ($volume.SizeRemaining -lt 8GB) { throw 'E: free space is below the B+ headroom floor' }
+$account = 'D:\ResearchResults\FlexPlan_UC_GSCR\M2A_S3_S4_BPLUS_669D01D_20261205\'
+if (!$out.StartsWith($account, [StringComparison]::OrdinalIgnoreCase)) { throw 'Output is outside the D: B+ account' }
+$volume = Get-Volume -DriveLetter D
+if ($volume.SizeRemaining -lt 8GB) { throw 'D: free space is below the B+ headroom floor' }
 $paths = @('resource_samples.csv','process_observation.json','julia.stdout.log','julia.stderr.log','measured_phases.json','monitor_session.json')
 foreach ($name in $paths) {
     if (Test-Path -LiteralPath (Join-Path $out $name)) { throw "Evidence already exists: $name" }
