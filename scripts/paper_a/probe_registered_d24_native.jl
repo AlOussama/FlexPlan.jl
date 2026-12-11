@@ -386,13 +386,54 @@ function verify_socwr_cones!(out, model, column, task, strength_refs;
     return native_sha(path)
 end
 
+function verify_qcrm_cone_polynomial(cone, source)
+    RationalCoefficient = Rational{BigInt}
+    coefficients() = Dict{Tuple{Int,Int},RationalCoefficient}()
+    index(v) = JuMP.index(v).value
+    expected = coefficients()
+    sign = source.sense=="GE" ? -1 : 1
+    expected[(0,0)] = sign*(RationalCoefficient(source.func.aff.constant)-RationalCoefficient(source.rhs))
+    for (c,v) in JuMP.linear_terms(source.func.aff)
+        expected[(0,index(v))] = sign*RationalCoefficient(c)
+    end
+    for (c,u,v) in JuMP.quad_terms(source.func)
+        expected[minmax(index(u),index(v))] = sign*RationalCoefficient(c)
+    end
+    coords = map(JuMP.constraint_object(cone).func) do coordinate
+        expr = convert(JuMP.AffExpr,coordinate)
+        terms = Dict(index(v)=>RationalCoefficient(c) for (c,v) in JuMP.linear_terms(expr))
+        terms[0] = RationalCoefficient(expr.constant)
+        terms
+    end
+    actual = coefficients()
+    function add_product!(left,right,weight)
+        for (i,c) in left, (j,d) in right
+            k = minmax(i,j)
+            actual[k] = get(actual,k,0) + weight*c*d
+        end
+    end
+    add_product!(coords[1],coords[2],-2)
+    for tail in coords[3:end]
+        add_product!(tail,tail,1)
+    end
+    filter!(p->!iszero(last(p)),expected)
+    filter!(p->!iszero(last(p)),actual)
+    key = first(keys(expected))
+    scale = get(actual,key,0)/expected[key]
+    scale>0 && keys(actual)==keys(expected) &&
+        all(actual[k]==scale*v for (k,v) in expected) ||
+        error("QCRM original row $(source.row) is not a positive multiple of its rotated-cone polynomial")
+end
+
 function qcrm_operating_cones!(model)
     originals = Dict{JuMP.ConstraintRef,NamedTuple}()
     function record(row, cone, kind)
         obj = JuMP.constraint_object(row)
         lower = obj.set isa NativeMOI.GreaterThan
-        originals[cone] = (;kind,row=JuMP.index(row).value,func=obj.func,
+        source = (;kind,row=JuMP.index(row).value,func=obj.func,
             rhs=lower ? obj.set.lower : obj.set.upper,sense=lower ? "GE" : "LE")
+        verify_qcrm_cone_polynomial(cone,source)
+        originals[cone] = source
     end
     conify_qcrm_currents!(model,1248; preserve=(row,cone) -> record(row,cone,"current"))
     inequalities = (NativeMOI.LessThan{Float64},NativeMOI.GreaterThan{Float64})
@@ -407,17 +448,18 @@ function qcrm_operating_cones!(model)
         isfinite(coefficient) && coefficient > 0 &&
             all(a == b && c == coefficient for (c,a,b) in terms) ||
             error("Unexpected QCRM operating quadratic row")
-        # Scale the cone tail by a and its first two coordinates by a and a/2.
+        # With [a*(rhs-affine), 1/2, a*x], the cone polynomial is a times
+        # the original inequality polynomial. This avoids rounding sqrt(a).
         # This encodes a*sum(x²) ≤ rhs - affine without rounding a square root.
         rhs = bound - normalized.aff
         head = coefficient * rhs
         exact(c,scaled) = Rational{BigInt}(c)*Rational{BigInt}(coefficient) == Rational{BigInt}(scaled)
         exact(rhs.constant, head.constant) &&
             Rational{BigInt}(rhs.constant) == Rational{BigInt}(bound) - Rational{BigInt}(normalized.aff.constant) &&
-            all(exact(c,JuMP.coefficient(head,v)) for (c,v) in JuMP.linear_terms(rhs)) &&
-            2*(0.5*coefficient) == coefficient || error("Inexact QCRM quadratic coefficient transmission")
+            all(exact(c,JuMP.coefficient(head,v)) for (c,v) in JuMP.linear_terms(rhs)) ||
+            error("Inexact QCRM quadratic coefficient transmission")
         tail = [coefficient*x for (_,x,_) in terms]
-        cone = JuMP.@constraint(model,[head;0.5*coefficient;tail] in JuMP.RotatedSecondOrderCone())
+        cone = JuMP.@constraint(model,[head;0.5;tail] in JuMP.RotatedSecondOrderCone())
         record(row,cone,"squares")
         JuMP.delete(model,row)
     end
