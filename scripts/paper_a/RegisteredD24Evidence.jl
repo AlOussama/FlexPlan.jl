@@ -7,14 +7,16 @@ include("AP3Pipeline.jl")
 """Persist solver-returned original coordinates and cost components for replay.
 
 These are source records. Original feasibility and bound qualification belong
-to the independent reviewer. The caller supplies the admitted E: run directory.
+to the independent reviewer. The caller supplies the admitted run directory.
 """
-function export_point!(directory, built, run_id; evaluate=JuMP.value)
+function export_point!(directory, built, run_id; evaluate=JuMP.value, allow_bplus_d=false)
     model = built.pm.model
     evaluate!==JuMP.value || JuMP.has_values(model) || throw(ArgumentError("no primal values to export"))
     root = realpath(directory)
-    startswith(uppercase(replace(root,'\\'=>'/')),"E:/") ||
-        throw(ArgumentError("point records require E: storage"))
+    prefix = allow_bplus_d ?
+        "D:/RESEARCHRESULTS/FLEXPLAN_UC_GSCR/M2A_S3_S4_BPLUS_669D01D_20261205/BPLUS_CORE_ATTEMPTS/" : "E:/"
+    startswith(uppercase(replace(root,'\\'=>'/')),prefix) ||
+        throw(ArgumentError("point records are outside the authorized location"))
     paths = Dict(name => joinpath(root,name)
         for name in ("full_primal.csv","variable_coordinates.csv","physical_point.json","cost.csv",
             "asset_plan.csv","operation_hour.csv","dispatch_summary.csv"))

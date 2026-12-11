@@ -5,6 +5,8 @@ include("RegisteredD24Evidence.jl")
 using Dates: now, UTC
 
 const BPLUS_CASE_SHA = "89d9cab1a8005ba411edfa76ddd5149357caa9dc6ebe63d75001cd92f779c5d3"
+const BPLUS_HISTORICAL_NATIVE_ROOT =
+    "E:/ResearchResults/FlexPlan_UC_GSCR/M2A_S3_S4_BPLUS_669D01D_20261205"
 const BPLUS_BASE_OPERATIONAL = Dict(
     "C" => "faa05f695a180bc8cdf4a97b7df73f4078877a3f75c6f93f1e8140d9a7d68356",
     "I" => "2d670eb14b06dbd070ab1dcdff24b65277b69851707bffdd90fd9484817de169",
@@ -248,7 +250,7 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
             probe.receipt["original_angle_rows_sha256"]=="1dcdca3a518766a2d70e7ee8cf0508c2c7e5893c189458d74ccab0452bf92352" ||
                 error("SOC-WR-I angle rows differ from I-BASE")
             if target in ("G0","LOCAL","M0-ALL","G2")
-                base_cones = joinpath(dirname(out),"P1_C1_SOCWR_I_BASE_NATIVE_01","native","socwr_operating_cones.json")
+                base_cones = joinpath(BPLUS_HISTORICAL_NATIVE_ROOT,"P1_C1_SOCWR_I_BASE_NATIVE_01","native","socwr_operating_cones.json")
                 native_sha(base_cones)=="9cf5a30a32dc25e6fafeb52b3a8dd254868e664278349de6c48eeef4aff8ca7e" ||
                     error("SOC-WR-I BASE cone reference differs")
                 signature(path) = sort!([repr((row["kind"],
@@ -266,7 +268,7 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
             probe.receipt["original_angle_rows_sha256"]=="1dcdca3a518766a2d70e7ee8cf0508c2c7e5893c189458d74ccab0452bf92352" ||
                 error("SOC-WR native angle rows differ from BASE")
             if target=="LOCAL"
-                base_cones = joinpath(dirname(out),"P1_C1_SOCWR_C_BASE_NATIVE_05","native","socwr_operating_cones.json")
+                base_cones = joinpath(BPLUS_HISTORICAL_NATIVE_ROOT,"P1_C1_SOCWR_C_BASE_NATIVE_05","native","socwr_operating_cones.json")
                 native_sha(base_cones)==base_cone_sha || error("SOC-WR BASE cone reference differs")
                 signature(path) = sort!([repr((row["kind"],
                     [(c["cols"],c["vals"],c["constant"]) for c in row["coordinates"]]))

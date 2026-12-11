@@ -361,7 +361,7 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
         try
             SeriesBPlusResultEvidence.capture!(attempt,model;integer,attempt_id=position,
                 route=gate["route"],objective_divisor,identity,labels=bplus_labels(built))
-            JuMP.has_values(model) && RegisteredD24Evidence.export_point!(attempt,built,position)
+            JuMP.has_values(model) && RegisteredD24Evidence.export_point!(attempt,built,position;allow_bplus_d=true)
         catch e
             native_json(joinpath(attempt,"export_failure.json"),Dict("error"=>sprint(showerror,e),
                 "evidence_status"=>"PARTIAL_EXPORT_PRESERVED"))
