@@ -115,6 +115,7 @@ end
 
 include("week_ac_audit.jl")
 include("NativeStrengthReference.jl")
+include("QCRMCurrentRows.jl")
 function scale_ac_angle_rows!(m;original_snapshot=nothing)
     original=JuMP.AffExpr[]
     for S in (JuMP.MOI.LessThan{Float64},JuMP.MOI.GreaterThan{Float64})
@@ -136,28 +137,6 @@ function scale_ac_angle_rows!(m;original_snapshot=nothing)
     return original
 end
 
-function conify_qcrm_currents!(m;original_snapshot=nothing)
-    originals=JuMP.QuadExpr[]
-    for row in JuMP.all_constraints(m,JuMP.QuadExpr,JuMP.MOI.LessThan{Float64})
-        expr=JuMP.constraint_object(row).func
-        terms=collect(JuMP.quad_terms(expr))
-        length(terms)==3 || continue
-        cross=[(a,b) for (c,a,b) in terms if a!=b && c == -1]
-        squared=[a for (c,a,b) in terms if a==b && c == 1]
-        length(cross)==1 && length(squared)==2 || continue
-        u,v=only(cross)
-        all(t->JuMP.has_lower_bound(t) && JuMP.lower_bound(t)>=0,(u,v)) &&
-            isempty(expr.aff.terms) && iszero(expr.aff.constant) && iszero(JuMP.normalized_rhs(row)) ||
-            error("QCRM current cone requires nonnegative factors and a zero affine residual")
-        p,q=squared
-        original_snapshot===nothing || preserve_ac_original_constraint!(original_snapshot,row)
-        JuMP.@constraint(m,[0.5*u,v,p,q] in JuMP.RotatedSecondOrderCone())
-        push!(originals,expr)
-        JuMP.delete(m,row)
-    end
-    length(originals)==8736 || error("Incomplete QCRM rotated-current conversion")
-    return originals
-end
 if ac_solver == "ipopt"
     import Ipopt
 end
@@ -246,7 +225,9 @@ function run_ac_week()
         end
     end
     original_angles=ac_solver=="mosek" && ac_label in ("SOC-WR","QCRM") ? scale_ac_angle_rows!(m;original_snapshot) : JuMP.AffExpr[]
-    original_currents=ac_solver=="mosek" && ac_label=="QCRM" ? conify_qcrm_currents!(m;original_snapshot) : JuMP.QuadExpr[]
+    original_currents=ac_solver=="mosek" && ac_label=="QCRM" ?
+        conify_qcrm_currents!(m,8736; preserve=(row,_cone) ->
+            original_snapshot===nothing || preserve_ac_original_constraint!(original_snapshot,row)) : JuMP.QuadExpr[]
     if get(ENV,"PAPER_A_AC_REFERENCE_ONLY","0")=="1"
         profile["optimization_performed"]=false
         profile["original_audit_snapshot_rows"]=length(original_snapshot.rows)

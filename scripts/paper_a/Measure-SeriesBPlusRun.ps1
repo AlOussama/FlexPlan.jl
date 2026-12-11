@@ -34,10 +34,16 @@ function Get-BPlusPhasePeak($Samples, $Start, $Stop) {
 }
 
 $out = (Resolve-Path -LiteralPath $OutputDirectory).ProviderPath
-$account = 'D:\ResearchResults\FlexPlan_UC_GSCR\M2A_S3_S4_BPLUS_669D01D_20261205\'
-if (!$out.StartsWith($account, [StringComparison]::OrdinalIgnoreCase)) { throw 'Output is outside the D: B+ account' }
-$volume = Get-Volume -DriveLetter D
-if ($volume.SizeRemaining -lt 8GB) { throw 'D: free space is below the B+ headroom floor' }
+$accounts = @(
+    'D:\ResearchResults\FlexPlan_UC_GSCR\M2A_S3_S4_BPLUS_669D01D_20261205\',
+    'E:\ResearchResults\FlexPlan_UC_GSCR\M2A_S3_S4_BPLUS_REDUCED_20261211\'
+)
+if (!($accounts | Where-Object { $out.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) })) {
+    throw 'Output is outside the authorized B+ custody roots'
+}
+$drive = [IO.Path]::GetPathRoot($out)[0]
+$volume = Get-Volume -DriveLetter $drive
+if ($volume.SizeRemaining -lt 8GB) { throw 'Production drive free space is below the B+ headroom floor' }
 $paths = @('resource_samples.csv','process_observation.json','julia.stdout.log','julia.stderr.log','measured_phases.json','monitor_session.json')
 foreach ($name in $paths) {
     if (Test-Path -LiteralPath (Join-Path $out $name)) { throw "Evidence already exists: $name" }

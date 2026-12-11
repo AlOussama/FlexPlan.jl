@@ -121,7 +121,26 @@ function original_constraint_results(io,model,backend,result;primal_status,dual_
     written = 0
     directly_mapped = 0
     row_scales = get(model.ext,:paper_a_original_row_scales,Dict())
+    qcrm_rows = get(model.ext,:paper_a_original_qcrm_rows,Dict())
     for ref in JuMP.all_constraints(model;include_variable_in_set_constraints=true)
+        if haskey(qcrm_rows,ref)
+            source = qcrm_rows[ref]
+            activity = primal_status==MOI.NO_SOLUTION ? nothing : JuMP.value(source.func;result)
+            lower = source.sense=="GE"
+            slack = activity===nothing ? nothing : lower ? activity-source.rhs : source.rhs-activity
+            acc = JuMP.optimizer_index(ref).value
+            jsonline(io,(;result,jump_constraint_index=source.row,
+                original_set=string(lower ? MOI.GreaterThan{Float64} : MOI.LessThan{Float64}),
+                original_function=string(MOI.ScalarQuadraticFunction{Float64}),
+                name="",original_label=(;family=source.kind),
+                sense=source.sense,rhs=source.rhs,signed_slack=serializable(slack),
+                original_activity=serializable(activity),row_units="ORIGINAL_MODEL_COORDINATE",
+                native_moi_index=acc,native_task_row=nothing,mapping="EXACT_QCRM_RSOC",
+                native_dual=nothing,dual_availability="NATIVE_CONE_DUAL_ONLY",
+                dual_original_objective_scale=nothing))
+            written += 1
+            continue
+        end
         obj = JuMP.constraint_object(ref)
         row_scale = get(row_scales,ref,1.)
         if row_scale!=1.

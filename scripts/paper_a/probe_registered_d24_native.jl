@@ -2,6 +2,7 @@ include("build_registered_d24.jl")
 include("NativeG3Solver.jl")
 include("WeekStrengthAdmission.jl")
 include("NativeStrengthReference.jl")
+include("QCRMCurrentRows.jl")
 import Gurobi, Mosek, MosekTools
 import CSV, Tar
 
@@ -343,7 +344,8 @@ function socwr_angle_rows!(out, model)
     return native_sha(path)
 end
 
-function verify_socwr_cones!(out, model, column, task, strength_refs)
+function verify_socwr_cones!(out, model, column, task, strength_refs;
+                             expected_operating=3744, prefix="socwr")
     indices = Set{Int}()
     rows = NamedTuple[]
     strength = NamedTuple[]
@@ -374,9 +376,9 @@ function verify_socwr_cones!(out, model, column, task, strength_refs)
             push!(destination,(;acc,kind=S <: NativeMOI.SecondOrderCone ? "SOC" : "RSOC",coordinates))
         end
     end
-    indices==Set(1:Mosek.getnumacc(task)) && length(rows)==3744 &&
+    indices==Set(1:Mosek.getnumacc(task)) && length(rows)==expected_operating &&
         length(strength)==length(strength_refs) || error("Incomplete SOC-WR native cone roster")
-    path = joinpath(out,"socwr_operating_cones.json")
+    path = joinpath(out,prefix*"_operating_cones.json")
     native_json(path,sort!(rows;by=r->r.acc))
     if !isempty(strength)
         native_json(joinpath(out,"socwr_strength_cones.json"),sort!(strength;by=r->r.acc))
@@ -384,12 +386,94 @@ function verify_socwr_cones!(out, model, column, task, strength_refs)
     return native_sha(path)
 end
 
-function probe_mosek!(out, model, blocks; socwr=false)
-    angle_sha = socwr ? socwr_angle_rows!(out,model) : nothing
-    edge = socwr && !isempty(blocks) && all(b->b.kind=="G3",blocks)
+function qcrm_operating_cones!(model)
+    originals = Dict{JuMP.ConstraintRef,NamedTuple}()
+    function record(row, cone, kind)
+        obj = JuMP.constraint_object(row)
+        lower = obj.set isa NativeMOI.GreaterThan
+        originals[cone] = (;kind,row=JuMP.index(row).value,func=obj.func,
+            rhs=lower ? obj.set.lower : obj.set.upper,sense=lower ? "GE" : "LE")
+    end
+    conify_qcrm_currents!(model,1248; preserve=(row,cone) -> record(row,cone,"current"))
+    inequalities = (NativeMOI.LessThan{Float64},NativeMOI.GreaterThan{Float64})
+    for S in inequalities, row in JuMP.all_constraints(model,JuMP.QuadExpr,S)
+        obj = JuMP.constraint_object(row)
+        lower = S==NativeMOI.GreaterThan{Float64}
+        normalized = lower ? -obj.func : obj.func
+        bound = lower ? -obj.set.lower : obj.set.upper
+        terms = collect(JuMP.quad_terms(normalized))
+        isempty(terms) && error("QCRM quadratic row has no quadratic terms")
+        coefficient = first(terms)[1]
+        isfinite(coefficient) && coefficient > 0 &&
+            all(a == b && c == coefficient for (c,a,b) in terms) ||
+            error("Unexpected QCRM operating quadratic row")
+        # Scale the cone tail by a and its first two coordinates by a and a/2.
+        # This encodes a*sum(x²) ≤ rhs - affine without rounding a square root.
+        rhs = bound - normalized.aff
+        head = coefficient * rhs
+        exact(c,scaled) = Rational{BigInt}(c)*Rational{BigInt}(coefficient) == Rational{BigInt}(scaled)
+        exact(rhs.constant, head.constant) &&
+            Rational{BigInt}(rhs.constant) == Rational{BigInt}(bound) - Rational{BigInt}(normalized.aff.constant) &&
+            all(exact(c,JuMP.coefficient(head,v)) for (c,v) in JuMP.linear_terms(rhs)) &&
+            2*(0.5*coefficient) == coefficient || error("Inexact QCRM quadratic coefficient transmission")
+        tail = [coefficient*x for (_,x,_) in terms]
+        cone = JuMP.@constraint(model,[head;0.5*coefficient;tail] in JuMP.RotatedSecondOrderCone())
+        record(row,cone,"squares")
+        JuMP.delete(model,row)
+    end
+    remaining = [(F,S,JuMP.num_constraints(model,F,S)) for (F,S) in JuMP.list_of_constraint_types(model)
+        if F <: JuMP.GenericQuadExpr && JuMP.num_constraints(model,F,S)>0]
+    isempty(remaining) || error("Unaccounted QCRM quadratic rows: $remaining")
+    length(originals)==1248+24*37+1248+2496 ||
+        error("Incomplete QCRM operating quadratic roster: $(length(originals))")
+    model.ext[:paper_a_original_qcrm_rows] = originals
+    return originals
+end
+
+function scale_qcrm_small_scalar_rows!(out, model)
+    rows = NamedTuple[]
+    scales = model.ext[:paper_a_original_row_scales]
+    for S in (NativeMOI.LessThan{Float64},NativeMOI.GreaterThan{Float64}),
+            row in JuMP.all_constraints(model,JuMP.AffExpr,S)
+        obj = JuMP.constraint_object(row)
+        terms = [(c,v) for (c,v) in JuMP.linear_terms(obj.func) if !iszero(c)]
+        isempty(terms) && continue
+        smallest = minimum(abs(c) for (c,_) in terms)
+        smallest >= 2.0^-40 && continue
+        iszero(obj.func.constant) && !haskey(scales,row) ||
+            error("Unexpected previously scaled or non-normalized QCRM affine row")
+        # MOSEK omitted nonzero McCormick endpoint coefficients near cos(pi/2).
+        # A positive power of two preserves the whole row exactly.
+        exponent = first(k for k in 1:32 if ldexp(smallest,k)>=2.0^-40)
+        maximum(abs(ldexp(c,exponent)) for (c,_) in terms) <= 2.0^26 ||
+            error("QCRM affine row needs a separately qualified scaling")
+        rhs = JuMP.normalized_rhs(row)
+        scaled_rhs = ldexp(rhs,exponent)
+        ldexp(scaled_rhs,-exponent)==rhs || error("QCRM affine RHS round trip failed")
+        for (c,v) in terms
+            scaled = ldexp(c,exponent)
+            ldexp(scaled,-exponent)==c || error("QCRM affine coefficient round trip failed")
+            JuMP.set_normalized_coefficient(row,v,scaled)
+        end
+        JuMP.set_normalized_rhs(row,scaled_rhs)
+        scales[row] = ldexp(1.0,exponent)
+        push!(rows,(;row=JuMP.index(row).value,sense=string(S),rhs,scale=scales[row],
+            terms=[(JuMP.index(v).value,c) for (c,v) in terms]))
+    end
+    isempty(rows) && error("QCRM affine endpoint row inventory is empty")
+    path = joinpath(out,"qcrm_original_small_scalar_rows.json")
+    native_json(path,rows)
+    return (;sha256=native_sha(path),count=length(rows))
+end
+
+function probe_mosek!(out, model, blocks; socwr=false, qcrm=false)
+    angle_sha = socwr || qcrm ? socwr_angle_rows!(out,model) : nothing
+    qcrm_scaling = qcrm ? scale_qcrm_small_scalar_rows!(out,model) : nothing
+    qcrm_rows = qcrm ? qcrm_operating_cones!(model) : nothing
+    edge = (socwr || qcrm) && !isempty(blocks) && all(b->b.kind=="G3",blocks)
     strength_refs = edge ? Set(c for b in blocks for c in b.cones) : Set{JuMP.ConstraintRef}()
     edge && length(strength_refs)!=46176 && error("Incomplete LOCAL edge cone roster")
-    if socwr && (isempty(blocks) || edge)
+    if (socwr || qcrm) && (isempty(blocks) || edge)
         NativeMOI.Utilities.attach_optimizer(JuMP.backend(model))
         Mosek.writedata(JuMP.unsafe_backend(model).task,joinpath(out,"native.task.gz"))
         report = Dict{String,Any}("native_task_sha256"=>native_sha(joinpath(out,"native.task.gz")),
@@ -413,8 +497,8 @@ function probe_mosek!(out, model, blocks; socwr=false)
         _,cols,vals = Mosek.getarow(task,row)
         lo,hi = mosek_bounds(task,row,Mosek.getconbound)
         if !consume_row!(rows,cols,vals,lo,hi)
-            if socwr
-                native_json(joinpath(out,"socwr_scalar_mismatch.json"),Dict(
+            if socwr || qcrm
+                native_json(joinpath(out,(qcrm ? "qcrm" : "socwr")*"_scalar_mismatch.json"),Dict(
                     "row"=>row,"columns"=>cols,"coefficients"=>vals,
                     "lower"=>isfinite(lo) ? lo : nothing,"upper"=>isfinite(hi) ? hi : nothing))
             end
@@ -424,12 +508,35 @@ function probe_mosek!(out, model, blocks; socwr=false)
     isempty(rows) || error("Actual MOSEK scalar rows differ")
     domains = expected_domains(model)
     Mosek.getnumvar(task)==length(domains) &&
-        (socwr ? Mosek.getnumbarvar(task)==(edge ? 0 : length(blocks)) : Mosek.getnumacc(task)==0) ||
+        (socwr || qcrm ? Mosek.getnumbarvar(task)==(edge ? 0 : length(blocks)) : Mosek.getnumacc(task)==0) ||
         error("Unaccounted MOSEK scalar columns or conic domains")
     if socwr
         report["original_angle_rows_sha256"] = angle_sha
         report["operating_cones_sha256"] = verify_socwr_cones!(out,model,column,task,strength_refs)
         report["operating_cones"] = 3744
+        report["native_problem_class"] = isempty(blocks) || edge ? "SOCP" : "SDP_WITH_OPERATING_CONES"
+        if edge
+            report["strength_cones"] = length(strength_refs)
+            report["strength_cones_sha256"] = native_sha(joinpath(out,"socwr_strength_cones.json"))
+        end
+    end
+    if qcrm
+        report["original_angle_rows_sha256"] = angle_sha
+        report["original_small_scalar_rows_sha256"] = qcrm_scaling.sha256
+        report["scaled_small_scalar_rows"] = qcrm_scaling.count
+        report["operating_cones"] = 1248+24*37+1248+2496
+        report["operating_cones_sha256"] = verify_socwr_cones!(out,model,column,task,strength_refs;
+            expected_operating=report["operating_cones"],prefix="qcrm")
+        coordinates = map(collect(qcrm_rows)) do (cone,source)
+            acc = JuMP.optimizer_index(cone).value
+            quadratic = [(JuMP.index(a).value,JuMP.index(b).value,c) for (c,a,b) in JuMP.quad_terms(source.func)]
+            affine = [(JuMP.index(v).value,c) for (c,v) in JuMP.linear_terms(source.func.aff)]
+            (;source.kind,source.row,source.sense,cone=JuMP.index(cone).value,acc,
+                quadratic,affine,constant=source.func.aff.constant,source.rhs)
+        end
+        path = joinpath(out,"qcrm_original_quadratics.json")
+        native_json(path,sort!(coordinates;by=r->r.acc))
+        report["original_quadratic_coordinate_sha256"] = native_sha(path)
         report["native_problem_class"] = isempty(blocks) || edge ? "SOCP" : "SDP_WITH_OPERATING_CONES"
         if edge
             report["strength_cones"] = length(strength_refs)
@@ -451,7 +558,7 @@ function probe_mosek!(out, model, blocks; socwr=false)
         "mapped_original_variables"=>length(domains),"native_file"=>"native.task.gz",
         "native_model_sha256"=>report["native_task_sha256"],
         "objective"=>WeekStrengthAdmission.native_cost(model,native),
-        "psd_verification_status"=>(socwr && (isempty(blocks) || edge) ? "NOT_APPLICABLE" : "INDEPENDENT_TRIANGLE_CHECK_REQUIRED")))
+        "psd_verification_status"=>((socwr || qcrm) && (isempty(blocks) || edge) ? "NOT_APPLICABLE" : "INDEPENDENT_TRIANGLE_CHECK_REQUIRED")))
 end
 
 function lift_socwr_operating_quadratics!(out, model, strength_blocks)
@@ -513,8 +620,9 @@ function probe_d24_native!(built, output; case_sha256, optimizer=nothing, object
     conic = built.target in ("G0","LOCAL")
     lpacc = hasproperty(built,:pf) && built.pf=="LPACC"
     socwr = hasproperty(built,:pf) && built.pf=="SOC-WR"
+    qcrm = hasproperty(built,:pf) && built.pf=="QCRM"
     socwr_qcp = socwr && built.integer && built.target in ("G0","LOCAL","M0-ALL","G2")
-    backend = (socwr && !socwr_qcp) || (conic && !built.integer && !lpacc) ? :mosek : :gurobi
+    backend = qcrm || (socwr && !socwr_qcp) || (conic && !built.integer && !lpacc) ? :mosek : :gurobi
     opt = isnothing(optimizer) ? NativeG3Solver.optimizer(;backend) : optimizer
     NativeG3Solver.is_native(opt) && NativeG3Solver.backend_name(opt)==(backend==:mosek ? "MOSEK" : "Gurobi") ||
         error("Native probe optimizer does not support this registered route")
@@ -526,7 +634,7 @@ function probe_d24_native!(built, output; case_sha256, optimizer=nothing, object
     quadratic_coordinate_path=lpacc ? joinpath(out,"original_quadratic_coordinates.json") : nothing
     report = backend == :gurobi ? probe_gurobi!(out,model,conic ? blocks : [],opt;
         explicit_quadratics,quadratic_coordinate_path) :
-        probe_mosek!(out,model,conic ? blocks : [];socwr)
+        probe_mosek!(out,model,conic ? blocks : [];socwr,qcrm)
     native = JuMP.unsafe_backend(model)
     if socwr && built.integer
         report["native_problem_class"] = socwr_qcp ? "MIQCP" : "MISOCP"
@@ -541,7 +649,8 @@ function probe_d24_native!(built, output; case_sha256, optimizer=nothing, object
         qcp_class[]==1 && mip_class[]==1 || error("SOC-WR exact lift must be a native MIQCP")
     end
     meta = Dict("optimization_performed"=>false,"backend"=>string(backend),
-        "status"=>backend==:mosek && !socwr ? "SCALAR_NATIVE_PASS_PSD_INDEPENDENT_CHECK_PENDING" : "SCOPED_NATIVE_TRANSMISSION_PASS",
+        "status"=>backend==:mosek && ((!socwr && !qcrm) || (qcrm && built.target=="G0")) ?
+            "SCALAR_NATIVE_PASS_PSD_INDEPENDENT_CHECK_PENDING" : "SCOPED_NATIVE_TRANSMISSION_PASS",
         "source_case_sha256"=>case_sha256,"profile_sha256"=>built.profile,"target"=>built.target,
         "scenario"=>built.scenario,"scenario_delta_sha256"=>
             (hasproperty(built,:scenario_delta) ? built.scenario_delta["delta_sha256"] : nothing),

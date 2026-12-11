@@ -82,11 +82,12 @@ function _build_d24_variant(common, chronology, input, target, alpha, integer;
     (target in ("BASE","LOCAL","G0","G1","G2") || (series && target in ("M0-ALL","L-COL","L-GERSH"))) ||
         error("unregistered D24 target")
     if bplus_core
-        base_ac = target=="BASE" && pf in ("LPACC","SOC-WR") && !series && alpha==1
+        base_ac = target=="BASE" && (pf in ("LPACC","SOC-WR") || (pf=="QCRM" && !integer)) && !series && alpha==1
         series_a2 = series && alpha==2 &&
             (pf=="DCP" && target in ("LOCAL","G0","M0-ALL","G1","G2","L-GERSH") ||
              pf=="LPACC" && target in ("G1","G0","LOCAL","M0-ALL","G2") ||
-             pf=="SOC-WR" && target in ("G1","G0","LOCAL","M0-ALL","G2"))
+             pf=="SOC-WR" && target in ("G1","G0","LOCAL","M0-ALL","G2") ||
+             pf=="QCRM" && !integer && target in ("G1","G0","LOCAL","M0-ALL"))
         (base_ac || series_a2) && scenario=="nominal" && anchor===nothing ||
             error("invalid B+ D24 target")
     else
@@ -102,7 +103,15 @@ function _build_d24_variant(common, chronology, input, target, alpha, integer;
     else
         q_policy===nothing || error("DCP must retain its admitted original input")
     end
-    model_type = pf=="SOC-WR" ? PM.SOCWRConicPowerModel : reactive ? PM.LPACCPowerModel : PM.DCPPowerModel
+    model_type = if pf=="QCRM"
+        PM.QCRMPowerModel
+    elseif pf=="SOC-WR"
+        PM.SOCWRConicPowerModel
+    elseif reactive
+        PM.LPACCPowerModel
+    else
+        PM.DCPPowerModel
+    end
     if target=="L-GERSH"
         bplus_core && local_reference isa FP.FixedLocalScalingGSCR &&
             local_reference.provenance==BPLUS_D24_LOCAL_REFERENCE_SHA ||
@@ -128,7 +137,7 @@ function _build_d24_variant(common, chronology, input, target, alpha, integer;
         spec["registered_d24_powerflow"] = pf
     end
     edge_strength = integer || (pf=="LPACC" && target in ("G0","LOCAL")) ||
-        (pf=="SOC-WR" && target=="LOCAL")
+        (pf in ("SOC-WR","QCRM") && target=="LOCAL")
     route = edge_strength ? FP.ExactEdgeSOCGSCR() : FP.ExactPSDGSCR()
     formulation = if target=="BASE"
         FP.NoGSCR()

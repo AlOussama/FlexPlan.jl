@@ -7,6 +7,7 @@ const BPLUS_REGISTER_BLOB = "31f84f509ac4bf4582436ce680b1fd609fea2755"
 const BPLUS_CORE_ACCOUNT = "M2A_S3_S4_BPLUS_669D01D_20261205"
 const BPLUS_LEGACY_ROOT = "E:/ResearchResults/FlexPlan_UC_GSCR/" * BPLUS_CORE_ACCOUNT
 const BPLUS_NEW_ROOT = "D:/ResearchResults/FlexPlan_UC_GSCR/" * BPLUS_CORE_ACCOUNT
+const BPLUS_REDUCED_ROOT = "E:/ResearchResults/FlexPlan_UC_GSCR/M2A_S3_S4_BPLUS_REDUCED_20261211"
 const BPLUS_CORE_TARGETS = Dict(
     "P-Q70-D24-DCP-C-LOCAL-A2-PSD-EXACT_PSD" => ("C","LOCAL","mosek",1800),
     "P-Q70-D24-DCP-C-G0-A2-PSD-EXACT_PSD" => ("C","G0","mosek",1800),
@@ -44,12 +45,18 @@ const BPLUS_CORE_TARGETS = Dict(
     "P-Q70-D24-SOC-WR-C-LOCAL-A2-PSD" => ("C","LOCAL","mosek",1800),
     "P-Q70-D24-SOC-WR-C-M0-ALL-A2-PSD" => ("C","M0-ALL","mosek",1800),
     "P-Q70-D24-SOC-WR-C-G2-A2-PSD" => ("C","G2","mosek",1800),
+    "P-Q70-D24-QCRM-C-BASE-NA-PSD" => ("C","BASE","mosek",1800),
+    "P-Q70-D24-QCRM-C-G1-A2-PSD" => ("C","G1","mosek",1800),
+    "P-Q70-D24-QCRM-C-G0-A2-PSD" => ("C","G0","mosek",1800),
+    "P-Q70-D24-QCRM-C-LOCAL-A2-PSD" => ("C","LOCAL","mosek",1800),
+    "P-Q70-D24-QCRM-C-M0-ALL-A2-PSD" => ("C","M0-ALL","mosek",1800),
 )
 const BPLUS_IMPLEMENTED_WAVE_CAPS=Dict("A1"=>5400,"A2"=>21600,"B1"=>36000,"C1"=>162000)
 
 function bplus_powerflow(position)
     startswith(position,"P-Q70-D24-LPACC-") && return "LPACC"
     startswith(position,"P-Q70-D24-SOC-WR-") && return "SOC-WR"
+    startswith(position,"P-Q70-D24-QCRM-") && return "QCRM"
     return "DCP"
 end
 
@@ -73,7 +80,13 @@ function bplus_registration(path,digest,position)
         gate[string(name)]==expected || error("B+ registration predicate pending: $name")
     end
     domain,target,_,_=BPLUS_CORE_TARGETS[position]
-    route = if target=="BASE" && bplus_powerflow(position)=="SOC-WR"
+    route = if bplus_powerflow(position)=="QCRM"
+        Dict("BASE"=>"QCRM_EXACT_OPERATING_CONES_NO_STRENGTH",
+            "G1"=>"QCRM_EXACT_OPERATING_CONES_AFFINE_D_GE_ALPHA_P",
+            "G0"=>"QCRM_EXACT_OPERATING_CONES_PSD",
+            "LOCAL"=>"QCRM_EXACT_OPERATING_CONES_EDGE_SOC",
+            "M0-ALL"=>"QCRM_MCCORMICK_OUTER_PLUS_QUALIFIED_POINT")[target]
+    elseif target=="BASE" && bplus_powerflow(position)=="SOC-WR"
         "SOC_WR_EXACT_OPERATING_CONES_NO_STRENGTH"
     elseif target=="G1" && bplus_powerflow(position)=="SOC-WR"
         "SOC_WR_EXACT_OPERATING_CONES_AFFINE_D_GE_ALPHA_P"
@@ -127,6 +140,9 @@ function verify_bplus_execution_sources(gate)
         success(`git -C $repo diff --quiet HEAD --`) || error("B+ consumer source differs from T-FREEZE")
     required = ("run_registered_d24.jl","RunSeriesBPlusCore.jl","SeriesBPlusResultEvidence.jl",
         "Measure-SeriesBPlusRun.ps1","build_registered_d24.jl","probe_registered_d24_native.jl")
+    if bplus_powerflow(gate["candidate_id"])=="QCRM"
+        required = (required...,"QCRMCurrentRows.jl")
+    end
     hashes = gate["source_file_hashes"]
     all(name -> haskey(hashes, "scripts/paper_a/"*name),required) || error("incomplete B+ source manifest")
     all(native_sha(joinpath(repo,path))==hash for (path,hash) in hashes) ||
@@ -140,14 +156,20 @@ function verify_bplus_execution_sources(gate)
         error("B+ Julia environment differs from T-FREEZE")
 end
 
-function bplus_reservation_budget(legacy_ledger,ledger,position,seconds,published)
+function bplus_reservation_budget(legacy_ledger,other_ledgers,position,seconds,published)
     legacy_ids = readdir(legacy_ledger)
     length(legacy_ids)==31 || error("historical B+ ledger must retain 31 positions")
-    attempts = [(id,root) for root in (legacy_ledger,ledger) for id in readdir(root)]
+    attempts = [(id,root) for root in (legacy_ledger,other_ledgers...) for id in readdir(root)]
     ids = first.(attempts)
     length(unique(ids))==length(ids) && Set(ids)==Set(keys(published)) ||
-        error("B+ publication roster differs from the two on-disk ledgers")
+        error("B+ publication roster differs from the on-disk ledgers")
     position in ids && error("B+ attempt already reserved")
+    if bplus_powerflow(position)=="QCRM"
+        _,target,_,_=BPLUS_CORE_TARGETS[position]
+        required = target=="BASE" ? () : target=="G1" ? ("BASE-NA",) : ("BASE-NA","G1-A2")
+        all("P-Q70-D24-QCRM-C-"*s*"-PSD" in ids for s in required) ||
+            error("Reduced B+ QCRM BASE/G1 precedence was not verified")
+    end
     totals = Dict(stage=>0.0 for stage in keys(BPLUS_IMPLEMENTED_WAVE_CAPS))
     for (id,root) in attempts
         _,_,_,cap = BPLUS_CORE_TARGETS[id]
@@ -191,17 +213,17 @@ function bplus_reservation_budget(legacy_ledger,ledger,position,seconds,publishe
         sum(values(totals))+seconds <= 273600 || error("B+ wave or account wall allowance exhausted")
 end
 
-function bplus_disk_state(root,legacy_root)
+function bplus_disk_state(root,custody_roots)
     retained = sum(filesize(joinpath(directory,name))
-        for custody in (root,legacy_root)
+        for custody in custody_roots
         for (directory,_,names) in walkdir(custody) for name in names;init=0)
     return (;retained_bytes=retained,available_bytes=diskstat(root).available)
 end
 
-function check_bplus_disk(root,legacy_root)
-    state=bplus_disk_state(root,legacy_root)
+function check_bplus_disk(root,custody_roots)
+    state=bplus_disk_state(root,custody_roots)
     state.retained_bytes < 24 * 2^30 && state.available_bytes >= 8 * 2^30 ||
-        error("B+ combined retention or D: headroom limit reached")
+        error("B+ combined retention or production-drive headroom limit reached")
     return state
 end
 
@@ -265,13 +287,21 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
     threads = settings[backend=="mosek" ? "MSK_IPAR_NUM_THREADS" : "Threads"]
     threads==1 || error("B+ requires one solver thread")
     root = realpath(root)
-    root==realpath(BPLUS_NEW_ROOT)==realpath(gate["production_root"]) &&
-        startswith(uppercase(replace(root,'\\'=>'/')),"D:/") ||
+    expected_root = pf=="QCRM" ? BPLUS_REDUCED_ROOT : BPLUS_NEW_ROOT
+    root==realpath(expected_root)==realpath(gate["production_root"]) &&
+        startswith(uppercase(replace(root,'\\'=>'/')),pf=="QCRM" ? "E:/" : "D:/") ||
         error("wrong B+ custody root")
     legacy_root=realpath(BPLUS_LEGACY_ROOT)
     startswith(uppercase(replace(legacy_root,'\\'=>'/')),"E:/") ||
         error("wrong B+ historical custody root")
-    disk_before=check_bplus_disk(root,legacy_root)
+    custody_roots = [realpath(r) for r in (BPLUS_LEGACY_ROOT,BPLUS_NEW_ROOT,BPLUS_REDUCED_ROOT) if isdir(r)]
+    length(unique(custody_roots))==length(custody_roots) || error("Duplicate B+ custody roots")
+    if pf=="QCRM"
+        previous = joinpath(realpath(BPLUS_NEW_ROOT),"BPLUS_CORE_ATTEMPTS","P-Q70-D24-LPACC-I-G1-A2-PSD")
+        isfile(joinpath(previous,"attempt.json")) && isfile(joinpath(previous,"termination.json")) ||
+            error("Booked D: attempt #032 is required in the reduced B+ account")
+    end
+    disk_before=check_bplus_disk(root,custody_roots)
     monitor_out = realpath(ENV["PAPER_A_BPLUS_MEASURED_OUTPUT"])
     startswith(uppercase(replace(monitor_out,'\\'=>'/')),uppercase(replace(root,'\\'=>'/'))*"/") &&
         isfile(joinpath(monitor_out,"resource_samples.csv")) || error("B+ run must be measured inside its custody root")
@@ -287,7 +317,10 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
         legacy_ledger=realpath(joinpath(legacy_root,"BPLUS_CORE_ATTEMPTS"))
         dirname(ledger)==root && dirname(legacy_ledger)==legacy_root ||
             error("B+ ledger is outside its custody root")
-        bplus_reservation_budget(legacy_ledger,ledger,position,seconds,gate["prior_attempt_publications"])
+        other_ledgers = [realpath(joinpath(r,"BPLUS_CORE_ATTEMPTS")) for r in custody_roots
+            if r!=legacy_root && isdir(joinpath(r,"BPLUS_CORE_ATTEMPTS"))]
+        all(dirname(l) in custody_roots for l in other_ledgers) || error("Unbound B+ custody ledger")
+        bplus_reservation_budget(legacy_ledger,other_ledgers,position,seconds,gate["prior_attempt_publications"])
         # Build/attach before charging the new one-attempt production account.
         audit = mktempdir(root;prefix="BPLUS_PREFLIGHT_",cleanup=false)
         source_sha=gate["source_case_sha256"]
@@ -303,7 +336,7 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
         optimizer = JuMP.optimizer_with_attributes(backend=="mosek" ? MosekTools.Optimizer : Gurobi.Optimizer,settings...)
         objective_divisor = gate["objective_divisor"]
         (;model,receipt) = probe_d24_native!(built,joinpath(audit,"native");
-            case_sha256=source_sha,optimizer,objective_divisor,allow_bplus_d=true)
+            case_sha256=source_sha,optimizer,objective_divisor,allow_bplus_d=pf!="QCRM")
         for key in ("native_model_content_sha256","native_model_content_hash_scheme","column_map_sha256",
                     "solver_version","backend","native_settings","objective_divisor")
             receipt[key]==gate[key] || error("fresh native B+ readback differs: $key")
@@ -314,13 +347,22 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
             error("B+ native solver library differs")
         all(JuMP.get_optimizer_attribute(model,key)==value for (key,value) in settings) ||
             error("B+ effective solver setting differs")
-        disk_presolve=check_bplus_disk(root,legacy_root)
+        if pf=="QCRM"
+            for key in ("original_angle_rows_sha256","original_small_scalar_rows_sha256",
+                    "original_quadratic_coordinate_sha256","operating_cones_sha256")
+                receipt[key]==gate[key] || error("fresh original QCRM coordinate readback differs: $key")
+            end
+        end
+        disk_presolve=check_bplus_disk(root,custody_roots)
         attach_done = time_ns()
         attempt = joinpath(ledger,position)
         mkdir(attempt)
         identity = Dict(key=>gate[key] for key in ("native_model_content_sha256","column_map_sha256",
             "profile_sha256","source_case_sha256","consumer_commit"))
         identity["registration_sha256"] = digest
+        if pf=="QCRM"
+            identity["original_quadratic_coordinate_sha256"] = receipt["original_quadratic_coordinate_sha256"]
+        end
         if target=="L-GERSH"
             identity["local_reference_sha256"] = gate["local_reference_sha256"]
         end
@@ -361,7 +403,7 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
         try
             SeriesBPlusResultEvidence.capture!(attempt,model;integer,attempt_id=position,
                 route=gate["route"],objective_divisor,identity,labels=bplus_labels(built))
-            JuMP.has_values(model) && RegisteredD24Evidence.export_point!(attempt,built,position;allow_bplus_d=true)
+            JuMP.has_values(model) && RegisteredD24Evidence.export_point!(attempt,built,position;allow_bplus_d=pf!="QCRM")
         catch e
             native_json(joinpath(attempt,"export_failure.json"),Dict("error"=>sprint(showerror,e),
                 "evidence_status"=>"PARTIAL_EXPORT_PRESERVED"))
@@ -374,12 +416,12 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
                 "candidate_id"=>position,"build_start_utc"=>build_start_utc,"build_end_utc"=>build_end_utc,
                 "optimizer_start_utc"=>termination["optimizer_start_utc"],
                 "optimizer_end_utc"=>termination["optimizer_end_utc"]))
-            native_json(joinpath(attempt,"disk_after_export.json"),bplus_disk_state(root,legacy_root))
+            native_json(joinpath(attempt,"disk_after_export.json"),bplus_disk_state(root,custody_roots))
             names=readdir(attempt)
             native_json(joinpath(attempt,"raw_output_sha256.json"),Dict(
                 name=>native_sha(joinpath(attempt,name)) for name in names if isfile(joinpath(attempt,name))))
         end
-        check_bplus_disk(root,legacy_root)
+        check_bplus_disk(root,custody_roots)
         isnothing(solver_error) || error("B+ solver error, attempt retained: $solver_error")
     finally
         rm(lock)

@@ -29,7 +29,7 @@ function bplus_reference_options(path, domain, target;pf="DCP")
     socwr_qcp = pf=="SOC-WR" && domain=="I" && target in ("G0","LOCAL","M0-ALL","G2")
     reference = if socwr_qcp || lpacc_integer_strength
         "D24-I-G0-A1"
-    elseif pf=="SOC-WR"
+    elseif pf in ("SOC-WR","QCRM")
         "D24-C-G0-A1"
     elseif lpacc_edge
         "D24-C-G1-A1"
@@ -43,13 +43,13 @@ function bplus_reference_options(path, domain, target;pf="DCP")
         "D24-$domain-$target-A1"
     end
     cell=JSON.parsefile(path)["cells"][reference]
-    solver=(pf=="SOC-WR" && !socwr_qcp) || (domain=="C" && target in ("LOCAL","G0") && !lpacc_edge) ?
+    solver=(pf in ("SOC-WR","QCRM") && !socwr_qcp) || (domain=="C" && target in ("LOCAL","G0") && !lpacc_edge) ?
         MosekTools.Optimizer : Gurobi.Optimizer
     settings=copy(cell["production_solver_settings"])
     if socwr_qcp || lpacc_integer_strength
         settings["MIPGap"]=1e-4
         settings["NumericFocus"]=2
-    elseif pf=="SOC-WR"
+    elseif pf in ("SOC-WR","QCRM")
         settings["MSK_DPAR_INTPNT_CO_TOL_REL_GAP"]=1e-4
         if domain=="I"
             settings["MSK_DPAR_OPTIMIZER_MAX_TIME"]=7200
@@ -60,12 +60,12 @@ function bplus_reference_options(path, domain, target;pf="DCP")
         settings["QCPDual"]=1
     end
     # Use the largest binary divisor that keeps the smallest D24 cost (365) above the native floor.
-    divisor = pf=="SOC-WR" || (pf=="LPACC" && target!="BASE") ? 2.0^16 : cell["objective_divisor"]
+    divisor = pf in ("SOC-WR","QCRM") || (pf=="LPACC" && target!="BASE") ? 2.0^16 : cell["objective_divisor"]
     return (;optimizer=JuMP.optimizer_with_attributes(solver,settings...),
         objective_divisor=divisor,settings_reference_sha256=BPLUS_REFERENCE_SETTINGS_SHA)
 end
 
-function verify_bplus_threshold(built;certificate_rows=NamedTuple[])
+function verify_bplus_threshold(built;certificate_rows=NamedTuple[], original_columns=nothing)
     pm = built.pm
     built.target=="BASE" && return 0
     if built.target=="L-GERSH"
@@ -128,7 +128,8 @@ function verify_bplus_threshold(built;certificate_rows=NamedTuple[])
                 row = JuMP.constraint_object(cert.rows[i])
                 actual = JuMP.AffExpr(row.func.constant - row.set.value)
                 for (v,c) in row.func.terms
-                    original_count = built.pf=="SOC-WR" ? BPLUS_SOCWR_BASE_COLUMNS :
+                    original_count = built.pf=="QCRM" ? original_columns :
+                        built.pf=="SOC-WR" ? BPLUS_SOCWR_BASE_COLUMNS :
                         built.pf=="LPACC" ? BPLUS_LPACC_BASE_COLUMNS : BPLUS_BASE_COLUMNS
                     column_id(v)<=original_count && JuMP.add_to_expression!(actual,c,v)
                 end
@@ -162,22 +163,43 @@ function verify_bplus_threshold(built;certificate_rows=NamedTuple[])
 end
 
 function qualify_bplus_core(config, domain, target, out, settings_path=nothing, local_reference_path=nothing;
-                            pf="DCP", prepared_case_path=config["case"])
+                            pf="DCP", prepared_case_path=config["case"], qcrm_base_dir=nothing)
     domain in ("C","I") || error("expected decision domain C or I")
     (pf=="DCP" && target in ("LOCAL","G0","M0-ALL","G1","G2","L-GERSH")) ||
         (pf=="LPACC" && target in ("BASE","G1","G0","LOCAL","M0-ALL","G2")) ||
         (pf=="SOC-WR" && target in ("BASE","G1","G0","LOCAL","M0-ALL","G2")) ||
+        (pf=="QCRM" && domain=="C" && target in ("BASE","G1","G0","LOCAL","M0-ALL")) ||
         error("unknown nominated B+ D24 target")
     out = realpath(out)
-    startswith(uppercase(replace(out,'\\'=>'/')),
-        "D:/RESEARCHRESULTS/FLEXPLAN_UC_GSCR/M2A_S3_S4_BPLUS_669D01D_20261205/") ||
-        error("qualification evidence must be inside the D: B+ account")
-    diskstat(out).available >= 8 * 2^30 || error("insufficient D: headroom")
+    custody_prefix = pf=="QCRM" ?
+        "E:/RESEARCHRESULTS/FLEXPLAN_UC_GSCR/M2A_S3_S4_BPLUS_REDUCED_20261211/" :
+        "D:/RESEARCHRESULTS/FLEXPLAN_UC_GSCR/M2A_S3_S4_BPLUS_669D01D_20261205/"
+    startswith(uppercase(replace(out,'\\'=>'/')),custody_prefix) ||
+        error("qualification evidence must be inside the authorized B+ account")
+    diskstat(out).available >= 8 * 2^30 || error("insufficient qualification-drive headroom")
     preflight_path = joinpath(out,"preflight.json")
     ispath(preflight_path) && error("qualification directory is already in use")
     options=bplus_reference_options(settings_path,domain,target;pf)
     case_sha = pf=="DCP" ? BPLUS_CASE_SHA :
         "d6e00d50680ee2e03581123ec07ff47f139005e9e6897176c742891bc8df7dde"
+    qcrm_comparison = pf=="QCRM" && target!="BASE"
+    qcrm_comparison == !isnothing(qcrm_base_dir) || error("QCRM strength qualification requires its BASE qualification")
+    base = if qcrm_comparison
+        receipt = JSON.parsefile(joinpath(qcrm_base_dir,"qualification.json"))
+        receipt["target"]=="BASE" && receipt["domain"]=="C" &&
+            receipt["source_case_sha256"]==case_sha && receipt["optimizer_calls"]==0 &&
+            receipt["status"]=="SCOPED_NATIVE_TRANSMISSION_PASS" ||
+            error("QCRM BASE qualification does not match the candidate")
+        receipt
+    end
+    base_native = if qcrm_comparison
+        path = joinpath(qcrm_base_dir,"native","native_probe_receipt.json")
+        native_sha(path)==base["native_receipt_sha256"] || error("QCRM BASE native reference digest differs")
+        receipt = JSON.parsefile(path)
+        haskey(receipt,"original_quadratic_coordinate_sha256") && receipt["target"]=="BASE" ||
+            error("QCRM BASE native source coordinates are missing")
+        receipt
+    end
     build_alpha = target=="BASE" ? 1 : 2
     report = Dict{String,Any}("build_start_ns"=>time_ns(),"optimizer_calls"=>0,
         "status"=>"BUILD_STARTED","operator"=>"SERIES_V1","policy"=>"SERIES_PSD",
@@ -199,9 +221,12 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
             BPLUS_LPACC_BASE_COLUMNS
         elseif pf=="SOC-WR"
             BPLUS_SOCWR_BASE_COLUMNS
+        elseif qcrm_comparison
+            base_native["mapped_original_variables"]
         else
             length(JuMP.all_variables(built.pm.model))
         end
+        report["original_variable_count"]=original_count
         canonical = operational_signature(built,original_count;excluded_rows)
         if pf=="DCP"
             canonical.count==58827 && canonical.sha256==BPLUS_BASE_OPERATIONAL[domain] ||
@@ -220,6 +245,11 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
             report["original_coordinate_sha256"]=native_sha(path)
         end
         report["operational_identity"] = canonical
+        if qcrm_comparison
+            canonical.count==base["operational_identity"]["count"] &&
+                canonical.sha256==base["operational_identity"]["sha256"] ||
+                error("QCRM original scalar operations, domains or objective differ from BASE")
+        end
         if pf=="SOC-WR" && domain=="I"
             canonical.count==90435 &&
                 canonical.sha256=="98f0b3e5b2c599db46d23496beb9f0e2a8c3f2d86834569eb8a741f30047cd87" ||
@@ -235,7 +265,7 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
             report["local_reference_sha256"] = native_sha(local_reference_path)
         end
         certificate_rows=NamedTuple[]
-        report["threshold_checks"] = verify_bplus_threshold(built;certificate_rows)
+        report["threshold_checks"] = verify_bplus_threshold(built;certificate_rows,original_columns=original_count)
         if !isempty(certificate_rows)
             path=joinpath(out,"original_certificate_rows.json")
             native_json(path,Dict("target"=>target,"rows"=>certificate_rows,
@@ -245,7 +275,7 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
         end
         report["build_check_wall_s"] = (time_ns()-report["build_start_ns"])/1e9
         probe = probe_d24_native!(built,joinpath(out,"native");case_sha256=case_sha,
-            optimizer=options.optimizer,objective_divisor=options.objective_divisor,allow_bplus_d=true)
+            optimizer=options.optimizer,objective_divisor=options.objective_divisor,allow_bplus_d=pf!="QCRM")
         if pf=="SOC-WR" && domain=="I"
             probe.receipt["original_angle_rows_sha256"]=="1dcdca3a518766a2d70e7ee8cf0508c2c7e5893c189458d74ccab0452bf92352" ||
                 error("SOC-WR-I angle rows differ from I-BASE")
@@ -286,6 +316,34 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
                 probe.receipt["original_quadratic_coordinate_sha256"]==BPLUS_LPACC_BASE_QC_SHA ||
                 error("LPACC operating quadratic rows differ from BASE")
         end
+        if qcrm_comparison
+            base_native_dir = joinpath(qcrm_base_dir,"native")
+            for (file,key) in (("qcrm_operating_cones.json","operating_cones_sha256"),
+                    ("qcrm_original_quadratics.json","original_quadratic_coordinate_sha256"),
+                    ("qcrm_original_small_scalar_rows.json","original_small_scalar_rows_sha256"),
+                    ("socwr_original_angle_rows.json","original_angle_rows_sha256"))
+                base_file = joinpath(base_native_dir,file)
+                native_sha(base_file)==base_native[key] || error("QCRM BASE coordinate evidence differs: $file")
+                current_file = joinpath(out,"native",file)
+                if key=="operating_cones_sha256"
+                    # Indices of native cones and affine expressions may move when strength is added.
+                    cone_signature(path) = sort!([repr((row["kind"],
+                        [(c["cols"],c["vals"],c["constant"]) for c in row["coordinates"]]))
+                        for row in JSON.parsefile(path)])
+                    cone_signature(current_file)==cone_signature(base_file) ||
+                        error("QCRM operating cones differ from BASE")
+                elseif key=="original_quadratic_coordinate_sha256"
+                    source_signature(path) = sort!([repr((row["kind"],row["sense"],row["row"],
+                        row["quadratic"],row["affine"],row["constant"],row["rhs"]))
+                        for row in JSON.parsefile(path)])
+                    source_signature(current_file)==source_signature(base_file) ||
+                        error("QCRM original quadratics differ from BASE")
+                else
+                    native_sha(current_file)==base_native[key] || error("QCRM original scaled rows differ from BASE")
+                end
+            end
+            report["qcrm_base_native_model_content_sha256"]=base_native["native_model_content_sha256"]
+        end
         report["native_receipt_sha256"] = native_sha(joinpath(out,"native","native_probe_receipt.json"))
         proof_dir=mkdir(joinpath(out,"no_result_export"))
         export_proof=SeriesBPlusResultEvidence.capture!(proof_dir,probe.model;
@@ -313,10 +371,11 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing, 
 end
 
 if abspath(PROGRAM_FILE)==@__FILE__
-    length(ARGS) in (4,5,6,7) ||
+    length(ARGS) in (4,5,6,7,8) ||
         error("Usage: qualify_series_bplus_core.jl FROZEN_S2_INPUT_CONFIG C|I TARGET E_OUTPUT [FROZEN_SETTINGS_REFERENCE] [LOCAL_FIXED_REFERENCE]")
-    if length(ARGS)==7 && ARGS[7]=="SOC-WR"
-        qualify_bplus_core(JSON.parsefile(ARGS[1]),ARGS[2:5]...;pf=ARGS[7],prepared_case_path=ARGS[6])
+    if length(ARGS) in (7,8) && ARGS[7] in ("SOC-WR","QCRM")
+        qualify_bplus_core(JSON.parsefile(ARGS[1]),ARGS[2:5]...;pf=ARGS[7],prepared_case_path=ARGS[6],
+            qcrm_base_dir=length(ARGS)==8 ? ARGS[8] : nothing)
     elseif length(ARGS)==6 && ARGS[3] in ("BASE","G1","G0","LOCAL","M0-ALL","G2") &&
             endswith(lowercase(ARGS[6]), "case.json")
         qualify_bplus_core(JSON.parsefile(ARGS[1]),ARGS[2:5]...;pf="LPACC",prepared_case_path=ARGS[6])
