@@ -31,7 +31,7 @@ end
 
 row_signature(coefficients,lo,hi) = (sort!(collect(coefficients);by=first),Float64(lo),Float64(hi))
 
-function expected_scalar_rows(model, column)
+function expected_scalar_rows(model, column; excluded_refs=())
     rows = Dict{Tuple{Vector{Pair{Int,Float64}},Float64,Float64},Int}()
     for (F,S) in JuMP.list_of_constraint_types(model)
         F <: JuMP.VariableRef && continue
@@ -39,6 +39,7 @@ function expected_scalar_rows(model, column)
         S <: Union{NativeMOI.SecondOrderCone,NativeMOI.RotatedSecondOrderCone,NativeMOI.PositiveSemidefiniteConeTriangle,
             NativeMOI.PositiveSemidefiniteConeSquare} && continue
         for c in JuMP.all_constraints(model,F,S)
+            c in excluded_refs && continue
             obj = JuMP.constraint_object(c)
             coeffs, constant = G3Readback.coefficients(obj.func,column)
             lo,hi = scalar_bounds(obj.set)

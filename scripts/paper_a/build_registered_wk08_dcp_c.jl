@@ -101,8 +101,9 @@ function require_wk08_operating_base(binding, consumer_commit, base_profile, sou
         error("WK08 current BASE independent technical admission, source or custody differs")
     readback_binding = r["evidence"]["current_readback"]
     current = wk08_json(readback_binding)
-    base_consumer = target == "G1" ? WK08_G1_FROZEN_BASE_CONSUMER : consumer_commit
-    if target == "G1"
+    on_frozen_base = target in ("G1","G0","M0-ALL")
+    base_consumer = on_frozen_base ? WK08_G1_FROZEN_BASE_CONSUMER : consumer_commit
+    if on_frozen_base
         binding["sha256"] == WK08_G1_SHARED_D1_ADMISSION_SHA &&
             readback_binding["sha256"] == WK08_G1_FROZEN_BASE_READBACK_SHA &&
             r["current_base_consumer_commit"] == base_consumer &&
@@ -110,7 +111,7 @@ function require_wk08_operating_base(binding, consumer_commit, base_profile, sou
             r["source_rights"] == "VERIFIED_LOCAL" && r["source_custody"] == "VERIFIED" &&
             all(reviewer -> !isempty(strip(reviewer)) && reviewer != r["producer"],
                 (r["historical_original_independent_reviewer"], r["current_native_independent_reviewer"])) ||
-            error("WK08 G1 requires the exact independently admitted frozen D1 BASE and current native readback")
+            error("WK08 strength requires the exact independently admitted frozen D1 BASE and current native readback")
     end
     operating = wk08_base_readback(current, base_consumer, base_profile)
     operating.original_operating_coefficients_sha256 == r["original_operating_coefficients_sha256"] ||
@@ -172,7 +173,7 @@ function require_wk08_operating_base(binding, consumer_commit, base_profile, sou
     else
         error("WK08 BASE endpoint route must be exact historical reuse or the existing admitted D1 fallback")
     end
-    projection = if target == "G1"
+    projection = if on_frozen_base
         evidence = current["evidence"]
         (; aliases_sha256=wk08_artifact(evidence["original_semantic_aliases"]).digest,
             cost_sha256=wk08_artifact(evidence["original_cost_coefficients"]).digest,
@@ -198,8 +199,18 @@ function require_wk08_same_family_a2(binding, family)
         readback["family"] == family && readback["original_strength_coefficients_verified"] === true &&
         readback["native_reopened"] === true && readback["optimizer_calls"] == 0 &&
         readback["discrete_columns"] == 0 || error("WK08 A2 original-coefficient gate differs")
+    artifacts = readback["evidence"]
     for key in ("native_model", "coordinate_map", "original_strength_coefficients")
-        wk08_artifact(readback["evidence"][key])
+        wk08_artifact(artifacts[key])
+    end
+    if family["target"] == "G0"
+        psd = wk08_json(artifacts["exact_psd_triangle_review"])
+        psd["status"] == "PASS" && psd["blocks"] == 168 && psd["positions"] == 118104 &&
+            psd["dimensions"] == Dict("37"=>168) && psd["sqrt2_used"] === false &&
+            psd["native_task_sha256"] == artifacts["native_model"]["sha256"] &&
+            psd["expected_psd_sha256"] == wk08_artifact(artifacts["expected_psd"]).digest &&
+            psd["input_sha256"] == wk08_artifact(artifacts["native_psd_readback"]).digest ||
+            error("WK08 paired G0 A2 independent unscaled triangle review differs")
     end
     return nothing
 end
@@ -266,7 +277,7 @@ function build_registered_wk08_dcp_c(parent_path, native_csv_dir, cost_bridge, t
             "original_operating_coefficients_sha256" => operating.original_operating_coefficients_sha256,
             "source_hashes" => source_hashes,
             "consumer_commit" => consumer_commit)
-        target == "G1" && (family["frozen_base_consumer_commit"] = operating.base_consumer)
+        target in ("G1","G0","M0-ALL") && (family["frozen_base_consumer_commit"] = operating.base_consumer)
         if alpha == 3
             admitted_a2 !== nothing || error("WK08 A3 requires a pinned admitted A2")
             require_wk08_same_family_a2(admitted_a2, family)

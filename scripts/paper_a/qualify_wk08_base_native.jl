@@ -22,7 +22,7 @@ function wk08_base_resources(account, reservations, phase)
         pending_reserved_bytes=reservations, host_free_ram_bytes=Sys.free_memory())
 end
 
-function wk08_semantic_index(coordinates, model)
+function wk08_semantic_index(coordinates, model; auxiliary=())
     aliases = sort!(coordinates;by=x->(x.snapshot,x.container,x.coordinate))
     ids = Dict{Int,Int}()
     seen = Set{Tuple{Int,String,String}}()
@@ -35,7 +35,9 @@ function wk08_semantic_index(coordinates, model)
         end
         (; coordinate_index=sid, x.snapshot, x.container, x.coordinate)
     end
-    variables = Set(JuMP.index(v).value for v in JuMP.all_variables(model))
+    model_variables = JuMP.all_variables(model)
+    all(v -> JuMP.is_valid(model,v),auxiliary) || error("Unknown WK08 auxiliary variable")
+    variables = Set(JuMP.index(v).value for v in model_variables if !(v in auxiliary))
     length(ids) == WK08_ORIGINAL_COLUMNS && Set(keys(ids)) == variables ||
         error("WK08 original semantic index does not cover exactly 311395 distinct JuMP columns")
     return (; ids, semantic)
@@ -52,13 +54,14 @@ function wk08_expression_record(expression,column)
     return [wk08_bits(constant), [[i,wk08_bits(a)] for (i,a) in sort!(collect(terms);by=first)]]
 end
 
-function wk08_operating_coefficients!(out, built, index; excluded_strength_rows=())
+function wk08_operating_coefficients!(out, built, index; excluded_strength_rows=(), auxiliary=())
     model = built.pm.model
     column(v) = index.ids[JuMP.index(v).value]
     aliases = joinpath(out,"original_semantic_aliases.csv")
     CSV.write(aliases,index.semantic)
-    rows = expected_scalar_rows(model,column)
-    for row in excluded_strength_rows
+    rows = isempty(auxiliary) ? expected_scalar_rows(model,column) :
+        expected_scalar_rows(model,column;excluded_refs=excluded_strength_rows)
+    for row in (isempty(auxiliary) ? excluded_strength_rows : ())
         object = JuMP.constraint_object(row)
         terms, constant = G3Readback.coefficients(object.func,column)
         lo, hi = scalar_bounds(object.set)
@@ -74,7 +77,7 @@ function wk08_operating_coefficients!(out, built, index; excluded_strength_rows=
         row_payloads[payload] = get(row_payloads,payload,0) + duplicates
     end
     bounds = sort!([(column(v),wk08_bits(lo),wk08_bits(hi),string(kind))
-        for (v,(lo,hi,kind)) in expected_domains(model)];by=first)
+        for (v,(lo,hi,kind)) in expected_domains(model) if !(v in auxiliary)];by=first)
     all(row->row[4]=="C",bounds) || error("Noncontinuous WK08 original column")
     objective = JuMP.objective_function(model)
     expansion = built.expansion
@@ -163,7 +166,8 @@ function wk08_attach_native_lp!(out,model,settings,index,expected_rows)
     return wk08_verify_native_lp!(out,model,settings,index,expected_rows,report)
 end
 
-function wk08_verify_native_lp!(out,model,settings,index,expected_rows,report)
+function wk08_verify_native_lp!(out,model,settings,index,expected_rows,report;
+                                expected_variables=WK08_ORIGINAL_COLUMNS,map_columns=wk08_base_column_map!)
     native = JuMP.unsafe_backend(model)
     for name in ("IsMIP","IsQCP","IsQP","SolCount")
         value = Ref{Cint}()
@@ -178,9 +182,9 @@ function wk08_verify_native_lp!(out,model,settings,index,expected_rows,report)
         for name in keys(settings["attributes"]))
     native_options == settings["attributes"] || error("WK08 effective Gurobi attributes differ")
     report["reopened_binary64_equal"] === true && report["mapped_scalar_rows"] == expected_rows &&
-        report["mapped_original_variables"] == WK08_ORIGINAL_COLUMNS ||
+        report["mapped_original_variables"] == expected_variables ||
         error("WK08 native LP readback is incomplete")
-    mapping = wk08_base_column_map!(out,index,report)
+    mapping = map_columns(out,index,report)
     return (; report,mapping,native_options)
 end
 

@@ -160,6 +160,8 @@ function verify_bplus_execution_sources(gate)
         required = (required...,"build_registered_wk08_dcp_c.jl","qualify_wk08_base_native.jl",
             "RegisteredOriginalCoordinates.jl","RegisteredD24Expansion.jl","RegisteredD24Evidence.jl")
         occursin("-G1-",gate["candidate_id"]) && (required=(required...,"qualify_wk08_g1_native.jl"))
+        occursin(r"-(G0|M0-ALL)-",gate["candidate_id"]) &&
+            (required=(required...,"qualify_wk08_psd_vector_native.jl"))
     end
     hashes = gate["source_file_hashes"]
     all(name -> haskey(hashes, "scripts/paper_a/"*name),required) || error("incomplete B+ source manifest")
@@ -172,6 +174,36 @@ function verify_bplus_execution_sources(gate)
         native_sha(manifest)==gate["julia_manifest_sha256"] &&
         native_sha(joinpath(Sys.BINDIR,Base.julia_exename()))==gate["julia_executable_sha256"] ||
         error("B+ Julia environment differs from T-FREEZE")
+end
+
+function verify_wk08_g1_preoptimization_abort(attempt,proof)
+    # #038 reserved its directory before a metadata type error. Preserve it as
+    # a consumed slot without manufacturing an optimizer terminal.
+    receipt = joinpath(attempt,"preoptimization_abort.json")
+    digest = native_sha(receipt)
+    dirname(dirname(attempt)) == realpath(BPLUS_REDUCED_ROOT) &&
+        readdir(attempt) == ["preoptimization_abort.json"] &&
+        digest == "5fcf1ec009e868e48a4b641e78263dee557562f1ffbc117536416e2a14cff0e6" &&
+        proof["verified_remote_readback"] === true &&
+        proof["preoptimization_abort_sha256"] == digest &&
+        proof["remote_commit"] == "54b28c1eca032758dd2810730bf9c8b395cd05e5" ||
+        error("WK08 G1 #038 reservation or published pre-optimization receipt differs")
+    a = JSON.parsefile(receipt)
+    a["candidate_id"] == basename(attempt) && a["wave"] == "D1" &&
+        a["status"] == "PRE_OPTIMIZATION_ABORT" && a["scope"] == "RESERVATION_CONSUMED_NO_REPEAT" &&
+        a["optimizer_called"] === false && a["native_terminal_present"] === false &&
+        a["solver_wall_s"] === nothing && a["solver_budget_debit_s"] == 0 ||
+        error("WK08 G1 pre-optimization debit is not zero")
+    root = dirname(dirname(attempt))
+    for (field,files) in (("registration_subdirectory",("registration.json","independent_t_freeze.json")),
+                          ("native_subdirectory",("native_probe_receipt.json","native.mps","native_columns.csv")),
+                          ("monitor_subdirectory",("process_observation.json","julia.stderr.log","julia.stdout.log","resource_samples.csv")))
+        for file in files
+            native_sha(joinpath(root,a[field],file)) == a["raw_sha256"][file] ||
+                error("WK08 G1 #038 original abort evidence differs: $file")
+        end
+    end
+    return nothing
 end
 
 function bplus_reservation_budget(legacy_ledger,other_ledgers,position,seconds,published)
@@ -194,7 +226,8 @@ function bplus_reservation_budget(legacy_ledger,other_ledgers,position,seconds,p
         length(attempts) < 65 || error("B+ total attempt allowance exhausted")
         if bplus_stage(position)=="D3"
             paired = replace(position,"-A3-"=>"-A2-";count=1)
-            paired in ids || error("WK08 A3 requires the corresponding A2 terminal and publication")
+            any(id==paired && isfile(joinpath(root,id,"termination.json")) for (id,root) in attempts) ||
+                error("WK08 A3 requires the corresponding optimizer terminal and publication")
         end
     end
     totals = Dict(stage=>0.0 for stage in keys(BPLUS_IMPLEMENTED_WAVE_CAPS))
@@ -202,11 +235,15 @@ function bplus_reservation_budget(legacy_ledger,other_ledgers,position,seconds,p
         _,_,_,cap = BPLUS_CORE_TARGETS[id]
         attempt = realpath(joinpath(root,id))
         dirname(attempt)==root || error("B+ attempt is outside its ledger")
+        proof = published[id]
+        if id=="P-Q70-WK08-DCP-C-G1-A2-PSD" && isfile(joinpath(attempt,"preoptimization_abort.json"))
+            verify_wk08_g1_preoptimization_abort(attempt,proof)
+            continue
+        end
         reservation = JSON.parsefile(joinpath(attempt,"attempt.json"))
         reservation["candidate_id"]==id && 0<reservation["limit_s"]<=cap ||
             error("invalid B+ reservation")
         terminal = joinpath(attempt,"termination.json")
-        proof = published[id]
         if id=="P-Q70-D24-LPACC-C-LOCAL-A2-PSD"
             !isfile(terminal) || error("LOCAL interruption conflicts with a native terminal receipt")
             receipt = joinpath(attempt,"external_budget_debit.json")
@@ -411,8 +448,7 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
         ram_presolve=weekly ? verify_wk08_runtime_resources(gate,disk_presolve,"planned_result_export_bytes") : nothing
         attach_done = time_ns()
         attempt = joinpath(ledger,position)
-        mkdir(attempt)
-        identity = Dict(key=>gate[key] for key in ("native_model_content_sha256","column_map_sha256",
+        identity = Dict{String,Any}(key=>gate[key] for key in ("native_model_content_sha256","column_map_sha256",
             "profile_sha256","source_case_sha256","consumer_commit"))
         identity["registration_sha256"] = digest
         if pf=="QCRM"
@@ -441,6 +477,7 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
             attempt_info["host_free_ram_presolve_bytes"] = ram_presolve
             attempt_info["planned_result_export_bytes"] = gate["planned_result_export_bytes"]
         end
+        mkdir(attempt)
         native_json(joinpath(attempt,"attempt.json"),attempt_info)
         native_json(joinpath(attempt,"position_spec.json"),merge(identity,Dict(
             "position_id"=>position,"target"=>target,"build_alpha"=>build_alpha,"integer"=>integer,
