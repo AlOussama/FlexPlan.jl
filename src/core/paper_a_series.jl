@@ -27,7 +27,11 @@ struct SeriesColumnGSCR <: AbstractPaperAFormulation end
 function _paper_a_validate_series_policy(data,f)
     anchor = get(data,"_paper_a_series_anchor",nothing)
     if _paper_a_series(data)
-        _paper_a_registered_d24(data) || throw(ArgumentError("SERIES_V1 is qualified only for registered D24"))
+        week_dcp_c = _paper_a_registered_wk08_dcp_c(data)
+        _paper_a_registered_d24(data) || week_dcp_c ||
+            throw(ArgumentError("SERIES_V1 requires registered D24 or WK08 DCP-C"))
+        week_dcp_c && !(f isa Union{GershgorinGSCR,ExactPSDGSCR,LocalRankOneGSCR{ExactPSDGSCR},SeriesVectorGSCR}) &&
+            throw(ArgumentError("Unregistered WK08 DCP-C series route"))
         if anchor !== nothing
             anchor isa SeriesIslandAnchor && f isa Union{LocalRankOneGSCR,SeriesColumnGSCR} ||
                 throw(ArgumentError("SERIES_ANCHOR is restricted to the selected LOCAL comparison"))

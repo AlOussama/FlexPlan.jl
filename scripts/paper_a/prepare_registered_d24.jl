@@ -11,7 +11,7 @@ const UNIT_TEMPORAL_FIELDS = ("delta_t_h", "dispatch_weight", "event_weight",
     "scenario_probability", "representative_repetitions", "event_repetitions",
     "pypsa_objective_weight_diagnostic")
 
-function prepare_registered_d24(parent_path)
+function read_registered_kw08_parent(parent_path)
     parent_bytes = read(parent_path)
     bytes2hex(sha256(parent_bytes)) == PARENT_CASE_SHA ||
         error("Canonical KW08 parent SHA-256 mismatch")
@@ -24,8 +24,6 @@ function prepare_registered_d24(parent_path)
     week_keys = string.(1:168)
     length(temporal) == 168 && all(key -> Set(keys(data[key])) == Set(week_keys), TEMPORAL_MAPS) ||
         error("KW08 temporal axes are inconsistent")
-    first_row = findfirst(==(DAY_FIRST), [WEEK_FIRST + Hour(i-1) for i in 1:168])
-    parent_rows = first_row:(first_row+23)
     for (i, key) in enumerate(week_keys)
         stamp = Dates.format(WEEK_FIRST + Hour(i-1), dateformat"yyyy-mm-dd HH:MM:SS")
         row = temporal[i]
@@ -40,6 +38,14 @@ function prepare_registered_d24(parent_path)
             error("KW08 chronology, base or temporal weights differ at row $key")
     end
 
+    return data
+end
+
+function prepare_registered_d24(parent_path)
+    data = read_registered_kw08_parent(parent_path)
+    temporal = data["paper_a_temporal"]
+    first_row = Dates.value(DAY_FIRST - WEEK_FIRST) Ã· (60 * 60 * 1000) + 1
+    parent_rows = first_row:(first_row + 23)
     for key in TEMPORAL_MAPS
         parent_map = data[key]
         data[key] = Dict(string(i) => parent_map[string(row)] for (i, row) in enumerate(parent_rows))

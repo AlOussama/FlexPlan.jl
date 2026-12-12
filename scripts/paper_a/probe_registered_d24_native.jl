@@ -187,7 +187,8 @@ function verify_explicit_quadratics(model, column, native_rows; coordinate_path=
     return length(native_rows)
 end
 
-function probe_gurobi!(out, model, blocks, opt; explicit_quadratics=false, quadratic_coordinate_path=nothing)
+function probe_gurobi!(out, model, blocks, opt; explicit_quadratics=false,
+                       quadratic_coordinate_path=nothing, retain_interval_map=false)
     NativeG3Solver.configure_bridges!(model,opt)
     NativeMOI.Utilities.attach_optimizer(JuMP.backend(model))
     native = JuMP.unsafe_backend(model)
@@ -208,6 +209,7 @@ function probe_gurobi!(out, model, blocks, opt; explicit_quadratics=false, quadr
     quadratic_columns = Set(c for row in take["quadratic_rows"] for key in
         ("linear_columns_zero_based","quadratic_i_zero_based","quadratic_j_zero_based") for c in row[key])
     interval_slacks = Int[]
+    interval_map = NamedTuple[]
     extra_rows = 0
     unmatched = Any[]
     for row in take["linear_rows"]
@@ -221,6 +223,14 @@ function probe_gurobi!(out, model, blocks, opt; explicit_quadratics=false, quadr
             length(unmatched)<24 && push!(unmatched,row)
         else
             push!(interval_slacks,slack)
+            if retain_interval_map
+                i = findfirst(==(slack),row["columns_zero_based"])
+                push!(interval_map,(; native_column_zero_based=slack,
+                    row_zero_based=row["index_zero_based"], slack_coefficient=row["coefficients"][i],
+                    slack_lower=take["lower_bounds"][slack+1], slack_upper=take["upper_bounds"][slack+1],
+                    rhs=row["rhs"], columns_zero_based=row["columns_zero_based"],
+                    coefficients=row["coefficients"]))
+            end
         end
     end
     if !isempty(rows)
@@ -288,11 +298,17 @@ function probe_gurobi!(out, model, blocks, opt; explicit_quadratics=false, quadr
     finally
         Gurobi.GRBfreemodel(reopened[])
     end
-    return Dict("mapped_scalar_rows"=>expected_count,"mapped_original_variables"=>length(domains),
+    report = Dict("mapped_scalar_rows"=>expected_count,"mapped_original_variables"=>length(domains),
         "native_interval_slacks_exact"=>length(interval_slacks),
         "native_cones"=>cone_count,"native_file"=>basename(path),"native_model_sha256"=>native_sha(path),
         "g3_readback"=>cone_report,"objective"=>WeekStrengthAdmission.native_cost(model,native),
         "reopened_binary64_equal"=>true, "explicit_quadratic_rows"=>explicit_count)
+    if retain_interval_map
+        map_path = joinpath(out,"native_interval_projection.json")
+        native_json(map_path,sort!(interval_map;by=x->x.native_column_zero_based))
+        report["native_interval_projection_sha256"] = native_sha(map_path)
+    end
+    return report
 end
 
 function mosek_bounds(task, index, getter)

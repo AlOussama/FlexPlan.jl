@@ -29,6 +29,17 @@ function load_inputs(native_csv_dir, cost_bridge, chronology)
         get(chronology, "registered_wind_pv_quota_pct", nothing) == 70 ||
         error("Incremental renewables require the registered D24 chronology and quota")
 
+    return load_registered_inputs(native_csv_dir, cost_bridge, SOURCE_ROWS, FIRST_HOUR)
+end
+
+function load_wk08_inputs(native_csv_dir, cost_bridge, week)
+    get(week, "source_first", nothing) == 1153 && get(week, "source_last", nothing) == 1320 &&
+        get(week, "iso_week", nothing) == 8 && get(week, "hours", nothing) == 168 &&
+        get(week, "operation_factor", nothing) == 8760 / 168 || error("Unregistered WK08 renewable input")
+    return load_registered_inputs(native_csv_dir, cost_bridge, 1153:1320, DateTime(2013, 2, 18))
+end
+
+function load_registered_inputs(native_csv_dir, cost_bridge, source_rows, first_hour)
     native_path = joinpath(native_csv_dir, "generators.csv")
     profile_path = joinpath(native_csv_dir, "generators-p_max_pu.csv")
     snapshot_path = joinpath(native_csv_dir, "snapshots.csv")
@@ -42,14 +53,14 @@ function load_inputs(native_csv_dir, cost_bridge, chronology)
         select=(i, name) -> i == 1 || String(name) in ids)
     profile_columns = propertynames(profiles_table)
     Set(String.(profile_columns[2:end])) == ids || error("D24 availability roster differs")
-    native_keys = getproperty(timeline, first(propertynames(timeline)))[SOURCE_ROWS]
-    profile_keys = getproperty(profiles_table, first(profile_columns))[SOURCE_ROWS]
-    native_keys == profile_keys == collect((first(SOURCE_ROWS)-1):(last(SOURCE_ROWS)-1)) ||
+    native_keys = getproperty(timeline, first(propertynames(timeline)))[source_rows]
+    profile_keys = getproperty(profiles_table, first(profile_columns))[source_rows]
+    native_keys == profile_keys == collect((first(source_rows)-1):(last(source_rows)-1)) ||
         error("D24 native availability keys differ from the registered timeline")
-    stamps = [replace(string(timeline.snapshot[i]), 'T' => ' ') for i in SOURCE_ROWS]
-    stamps == [Dates.format(FIRST_HOUR + Hour(h), dateformat"yyyy-mm-dd HH:MM:SS") for h in 0:23] ||
+    stamps = [replace(string(timeline.snapshot[i]), 'T' => ' ') for i in source_rows]
+    stamps == [Dates.format(first_hour + Hour(h), dateformat"yyyy-mm-dd HH:MM:SS") for h in 0:(length(source_rows) - 1)] ||
         error("D24 availability timestamps differ from the registered day")
-    profiles = Dict(String(col) => Float64.(getproperty(profiles_table, col)[SOURCE_ROWS])
+    profiles = Dict(String(col) => Float64.(getproperty(profiles_table, col)[source_rows])
         for col in profile_columns[2:end])
 
     tariff_rows = [row for row in bridge if row.technology in CARRIERS]

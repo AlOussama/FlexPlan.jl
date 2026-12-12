@@ -76,6 +76,29 @@ function _paper_a_registered_d24(data)
         throw(ArgumentError("invalid registered D24 parent, chronology or weights"))
     return true
 end
+"""Recognize the narrow WK08 solver-free DCP-C registration."""
+function _paper_a_registered_wk08_dcp_c(data)
+    spec = _paper_a_full37(data)
+    spec === nothing && return false
+    marker = get(spec, "registered_wk08_dcp_c", nothing)
+    marker === nothing && return false
+    v = spec["variant"]
+    binding = get(data, _PAPER_A_PROFILE_KEY, nothing)
+    marker == Dict("parent_case_sha256" => _PAPER_A_D24_PARENT_SHA, "quota_pct" => 70,
+        "domain" => "C", "powerflow" => "DCP") &&
+        _paper_a_kw08(data) && !_paper_a_registered_d24(data) && !_paper_a_synthetic_case(data) &&
+        binding isa _PaperAProfileBinding &&
+        binding.run_identity == "ap2:sha256:" * _PAPER_A_D24_PARENT_SHA &&
+        get(data, "paper_a_ac_terminal_policy", nothing) === nothing &&
+        get(data, "_paper_a_series_anchor", nothing) === nothing &&
+        v["battery_mode"] == "MIXED" && v["bess_duration_h"] == 4 && v["bess_gfm_premium"] == 0.2 &&
+        (v["formulation"] == "BASE" ? v["alpha"] == 1 && !_paper_a_series(data) :
+            v["formulation"] in ("G1", "G0", "LOCAL", "M0-ALL") &&
+            v["alpha"] in (2, 3) && _paper_a_series(data)) ||
+        throw(ArgumentError("Invalid registered WK08 DCP-C operator or lineage"))
+    return true
+end
+
 _paper_a_full37_mode(dev)=get(get(dev,"paper_a_full37_online",Dict()),"mode",nothing)
 _paper_a_full37_minimum(dev)=dev["paper_a_full37_online"]["strength_minimum_pu"]
 
@@ -259,12 +282,14 @@ function _paper_a_validate_full37(data,binding)
     v=get(spec,"variant",nothing)
     day24=_paper_a_registered_d24(data)
     week168=!day24 && _paper_a_kw08(data)
+    week_dcp_c=_paper_a_registered_wk08_dcp_c(data)
     v isa AbstractDict && get(v,"battery_mode",nothing) in ("GFL_ONLY","GFM_ONLY","MIXED") &&
         (get(v,"formulation",nothing) in ("G0","G1","G2","G3") ||
-         (day24 && v["formulation"] in ("BASE","LOCAL")) ||
+         ((day24 || week_dcp_c) && v["formulation"] in ("BASE","LOCAL")) ||
+         (week_dcp_c && v["formulation"]=="M0-ALL") ||
          (day24 && _paper_a_series(data) && v["formulation"] in ("M0-ALL","L-COL","L-GERSH")) ||
          (week168 && v["formulation"] in ("M1","M2") && _paper_a_sha256_string(get(spec,"strength_register_sha256",nothing)))) &&
-        PaperARegional.number(v,"alpha") in (day24 ? (1,2,3) : (0.5,1,2)) &&
+        PaperARegional.number(v,"alpha") in (day24 || week_dcp_c ? (1,2,3) : (0.5,1,2)) &&
         (!day24 || (v["hours"]==24 && v["battery_mode"]=="MIXED" &&
             v["bess_duration_h"]==4 && v["bess_gfm_premium"]==0.2)) &&
         all(get(v,k,nothing)==owner[k] for k in ("bess_duration_h","bess_gfm_premium","dc_construction_mode")) &&
@@ -449,14 +474,17 @@ function _paper_a_validate_full37_template(pm,template)
     get(pm.setting,"add_co2_cost",false)===false ||
         throw(ArgumentError("Full37 carbon cost belongs to the approved generation price"))
     f=template.gscr_formulation
+    week_dcp_c=_paper_a_registered_wk08_dcp_c(pm.data)
+    week_dcp_c && (!(pm isa _PM.DCPPowerModel) || (f isa SeriesVectorGSCR && f.integer)) &&
+        throw(ArgumentError("Registered WK08 requires DCP and continuous strength products"))
     id=f isa ExactPSDGSCR ? "G0" : f isa GershgorinGSCR ? "G1" :
         f isa FixedScalingGSCR ? "G2" : f isa ExactEdgeSOCGSCR ? "G3" :
         f isa InverseBoundGSCR ? "M1" : f isa InteractionGSCR ? "M2" :
         _paper_a_series(pm.data) && f isa SeriesVectorGSCR ? "M0-ALL" :
         _paper_a_series(pm.data) && f isa SeriesColumnGSCR ? "L-COL" :
         _paper_a_series(pm.data) && f isa FixedLocalScalingGSCR ? "L-GERSH" :
-        _paper_a_registered_d24(pm.data) && f isa LocalRankOneGSCR ? "LOCAL" :
-        _paper_a_registered_d24(pm.data) && f isa NoGSCR ? "BASE" : nothing
+        (_paper_a_registered_d24(pm.data) || week_dcp_c) && f isa LocalRankOneGSCR ? "LOCAL" :
+        (_paper_a_registered_d24(pm.data) || week_dcp_c) && f isa NoGSCR ? "BASE" : nothing
     id==spec["variant"]["formulation"] || throw(ArgumentError("Full37 template formulation mismatch"))
     _paper_a_validate_series_policy(pm.data,f)
     if id=="G2"

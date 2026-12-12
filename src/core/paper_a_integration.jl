@@ -344,8 +344,8 @@ function _paper_a_add_reference!(nw_ref,data,nw;validation_scope=:strict)
     parametric=validation_scope==:parametric_study
     full37=_paper_a_full37(data)!==nothing
     if _paper_a_series(data) || haskey(data,"_paper_a_series_anchor")
-        _paper_a_series(data) && full37 && _paper_a_registered_d24(data) ||
-            throw(ArgumentError("series strength metadata requires qualified registered D24"))
+        _paper_a_series(data) && full37 && (_paper_a_registered_d24(data) || _paper_a_registered_wk08_dcp_c(data)) ||
+            throw(ArgumentError("series strength metadata requires registered D24 or WK08 DCP-C"))
     end
     validation_scope in (:strict,:synthetic_regression,:parametric_study) || throw(ArgumentError("unsupported validation scope"))
     if parametric

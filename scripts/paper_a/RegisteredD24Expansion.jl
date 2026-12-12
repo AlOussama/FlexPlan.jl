@@ -4,6 +4,19 @@ import FlexPlan as FP
 import JuMP
 import PowerModels as PM
 
+function operating_template(data, formulation)
+    assignments = Dict{Tuple{Symbol,Any},FP.AbstractBlockDeviceFormulation}()
+    for table in ("gen", "storage", "ne_storage"), device in values(get(data["nw"]["1"], table, Dict()))
+        haskey(device, "source_class") || continue
+        selector = table != "gen" ? FP.BlockStorageParticipation() :
+            haskey(device, "paper_a_carrier_uc") ? FP.BlockThermalCommitment() : FP.BlockRenewableParticipation()
+        key = (Symbol(table), device["carrier"])
+        get(assignments, key, selector) == selector || error("Inconsistent selector within carrier")
+        assignments[key] = selector
+    end
+    return FP.UCGSCRBlockTemplate(assignments, formulation; storage_cost_policy=:discharge)
+end
+
 """Attach the nominal q70 expansion, common cost objective and deferred strength.
 
 The caller must use the authenticated D24 input and the existing grouped UC,
@@ -11,7 +24,9 @@ cyclic storage and DCP builder. This helper does not invoke an optimizer.
 """
 function attach!(pm, input;reactive=false)
     hours = sort!(collect(PM.nw_ids(pm)))
-    hours == collect(1:24) || throw(ArgumentError("registered D24 hours required"))
+    week = FP._paper_a_registered_wk08_dcp_c(pm.data)
+    hours == collect(1:(week ? 168 : 24)) && (!week || !reactive) ||
+        throw(ArgumentError("Registered D24 or continuous WK08 DCP hours required"))
     pm.data["baseMVA"] == 100 || throw(ArgumentError("expected 100 MVA case"))
     chronology = pm.data["paper_a_temporal"]
     input.stamps == [row["snapshot_id"] for row in chronology] &&
@@ -70,7 +85,16 @@ function attach!(pm, input;reactive=false)
         return (;project,installed,dispatch,reactive_dispatch,reactive_rows)
     end
     native_carriers = ("onwind","offwind-ac","offwind-dc","solar")
-    demand = sum(load["pd"] * base for t in hours for load in values(PM.ref(pm,t,:load)))
+    demand = if week
+        # The frozen WK08 export accumulated one hourly subtotal at a time.
+        represented = 0.0
+        for t in hours
+            represented += sum(load["pd"] * base for load in values(PM.ref(pm,t,:load)); init=0.0)
+        end
+        represented
+    else
+        sum(load["pd"] * base for t in hours for load in values(PM.ref(pm,t,:load)))
+    end
     for t in hours, (id, generator) in PM.ref(pm,t,:gen)
         generator["carrier"] in native_carriers || continue
         JuMP.add_to_expression!(quota,base,PM.var(pm,t,:pg,id))
@@ -81,7 +105,8 @@ function attach!(pm, input;reactive=false)
     storage = sum(FP._paper_a_storage_operation_cost(pm,t) for t in hours)
     events = FP.calc_uc_gscr_block_startup_shutdown_cost(pm)
     investment = FP.calc_uc_gscr_block_investment_cost(pm) + capital
-    JuMP.@objective(model,Min,investment + 365.0 * (generation + storage + events))
+    annual_factor = week ? 8760 / 168 : 365.0
+    JuMP.@objective(model,Min,investment + annual_factor * (generation + storage + events))
     return (; projects, demand, quota, quota_row, investment, generation, storage, events)
 end
 
