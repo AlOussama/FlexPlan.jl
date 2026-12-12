@@ -44,7 +44,7 @@ end
 function prepare_registered_d24(parent_path)
     data = read_registered_kw08_parent(parent_path)
     temporal = data["paper_a_temporal"]
-    first_row = Dates.value(DAY_FIRST - WEEK_FIRST) Ã· (60 * 60 * 1000) + 1
+    first_row = findfirst(==(DAY_FIRST), [WEEK_FIRST + Hour(i-1) for i in 1:168])
     parent_rows = first_row:(first_row + 23)
     for key in TEMPORAL_MAPS
         parent_map = data[key]
