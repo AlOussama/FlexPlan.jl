@@ -656,7 +656,7 @@ function lift_socwr_operating_quadratics!(out, model, strength_blocks)
 end
 
 function probe_d24_native!(built, output; case_sha256, optimizer=nothing, objective_divisor=1.0,
-                           allow_bplus_d=false)
+                           allow_bplus_d=false, retain_interval_map=false)
     parent = realpath(dirname(abspath(output)))
     drive_prefix = allow_bplus_d ?
         "D:/RESEARCHRESULTS/FLEXPLAN_UC_GSCR/M2A_S3_S4_BPLUS_669D01D_20261205/" : "E:/"
@@ -691,7 +691,7 @@ function probe_d24_native!(built, output; case_sha256, optimizer=nothing, object
     explicit_quadratics=built.target=="L-COL" || lpacc || socwr_qcp
     quadratic_coordinate_path=lpacc ? joinpath(out,"original_quadratic_coordinates.json") : nothing
     report = backend == :gurobi ? probe_gurobi!(out,model,conic ? blocks : [],opt;
-        explicit_quadratics,quadratic_coordinate_path) :
+        explicit_quadratics,quadratic_coordinate_path,retain_interval_map) :
         probe_mosek!(out,model,conic ? blocks : [];socwr,qcrm)
     native = JuMP.unsafe_backend(model)
     if socwr && built.integer

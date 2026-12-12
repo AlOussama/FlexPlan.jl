@@ -1,5 +1,6 @@
 # Included by the existing D24 runner. The historic account is never read for charges.
 include("SeriesBPlusResultEvidence.jl")
+include("build_registered_wk08_dcp_c.jl")
 using Dates: now, UTC
 
 const BPLUS_AUTHORITY = "669d01d26705a3653a3ee7540041b3f095054ba2"
@@ -50,8 +51,17 @@ const BPLUS_CORE_TARGETS = Dict(
     "P-Q70-D24-QCRM-C-G0-A2-PSD" => ("C","G0","mosek",1800),
     "P-Q70-D24-QCRM-C-LOCAL-A2-PSD" => ("C","LOCAL","mosek",1800),
     "P-Q70-D24-QCRM-C-M0-ALL-A2-PSD" => ("C","M0-ALL","mosek",1800),
+    "P-Q70-WK08-DCP-C-G1-A2-PSD" => ("C","G1","gurobi",3600),
+    "P-Q70-WK08-DCP-C-G0-A2-PSD" => ("C","G0","mosek",3600),
+    "P-Q70-WK08-DCP-C-LOCAL-A2-PSD" => ("C","LOCAL","mosek",3600),
+    "P-Q70-WK08-DCP-C-M0-ALL-A2-PSD" => ("C","M0-ALL","gurobi",3600),
+    "P-Q70-WK08-DCP-C-G1-A3-PSD" => ("C","G1","gurobi",3600),
+    "P-Q70-WK08-DCP-C-G0-A3-PSD" => ("C","G0","mosek",3600),
+    "P-Q70-WK08-DCP-C-LOCAL-A3-PSD" => ("C","LOCAL","mosek",3600),
+    "P-Q70-WK08-DCP-C-M0-ALL-A3-PSD" => ("C","M0-ALL","gurobi",3600),
 )
-const BPLUS_IMPLEMENTED_WAVE_CAPS=Dict("A1"=>5400,"A2"=>21600,"B1"=>36000,"C1"=>162000)
+const BPLUS_IMPLEMENTED_WAVE_CAPS=Dict("A1"=>5400,"A2"=>21600,"B1"=>36000,"C1"=>162000,"D1"=>18000,"D3"=>14400)
+bplus_week(position) = startswith(position,"P-Q70-WK08-DCP-C-")
 
 function bplus_powerflow(position)
     startswith(position,"P-Q70-D24-LPACC-") && return "LPACC"
@@ -62,13 +72,14 @@ end
 
 function bplus_stage(position)
     domain,target,_,_=BPLUS_CORE_TARGETS[position]
+    bplus_week(position) && return occursin("-A3-",position) ? "D3" : "D1"
     bplus_powerflow(position)!="DCP" && return "C1"
     target in ("G1","G2","L-GERSH") && return "B1"
     return domain=="C" ? "A1" : "A2"
 end
 
 function bplus_registration(path,digest,position)
-    haskey(BPLUS_CORE_TARGETS,position) || error("outside the implemented B+ D24 route set")
+    haskey(BPLUS_CORE_TARGETS,position) || error("outside the implemented B+ route set")
     native_sha(path)==digest || error("B+ registration identity differs")
     gate = JSON.parsefile(path)
     gate["authority"]==BPLUS_AUTHORITY && gate["register_blob"]==BPLUS_REGISTER_BLOB &&
@@ -80,7 +91,10 @@ function bplus_registration(path,digest,position)
         gate[string(name)]==expected || error("B+ registration predicate pending: $name")
     end
     domain,target,_,_=BPLUS_CORE_TARGETS[position]
-    route = if bplus_powerflow(position)=="QCRM"
+    route = if bplus_week(position)
+        gate["reduced_authority"]==WK08_REDUCED_PRIORITY || error("WK08 reduced authority differs")
+        WK08_ROUTES[target]
+    elseif bplus_powerflow(position)=="QCRM"
         Dict("BASE"=>"QCRM_EXACT_OPERATING_CONES_NO_STRENGTH",
             "G1"=>"QCRM_EXACT_OPERATING_CONES_AFFINE_D_GE_ALPHA_P",
             "G0"=>"QCRM_EXACT_OPERATING_CONES_PSD",
@@ -142,6 +156,10 @@ function verify_bplus_execution_sources(gate)
         "Measure-SeriesBPlusRun.ps1","build_registered_d24.jl","probe_registered_d24_native.jl")
     if bplus_powerflow(gate["candidate_id"])=="QCRM"
         required = (required...,"QCRMCurrentRows.jl")
+    elseif bplus_week(gate["candidate_id"])
+        required = (required...,"build_registered_wk08_dcp_c.jl","qualify_wk08_base_native.jl",
+            "RegisteredOriginalCoordinates.jl","RegisteredD24Expansion.jl","RegisteredD24Evidence.jl")
+        occursin("-G1-",gate["candidate_id"]) && (required=(required...,"qualify_wk08_g1_native.jl"))
     end
     hashes = gate["source_file_hashes"]
     all(name -> haskey(hashes, "scripts/paper_a/"*name),required) || error("incomplete B+ source manifest")
@@ -169,6 +187,15 @@ function bplus_reservation_budget(legacy_ledger,other_ledgers,position,seconds,p
         required = target=="BASE" ? () : target=="G1" ? ("BASE-NA",) : ("BASE-NA","G1-A2")
         all("P-Q70-D24-QCRM-C-"*s*"-PSD" in ids for s in required) ||
             error("Reduced B+ QCRM BASE/G1 precedence was not verified")
+    end
+    if bplus_week(position)
+        all("P-Q70-D24-QCRM-C-"*s*"-PSD" in ids for s in ("BASE-NA","G1-A2","G0-A2","LOCAL-A2","M0-ALL-A2")) ||
+            error("Reduced B+ QCRM production publications are incomplete")
+        length(attempts) < 65 || error("B+ total attempt allowance exhausted")
+        if bplus_stage(position)=="D3"
+            paired = replace(position,"-A3-"=>"-A2-";count=1)
+            paired in ids || error("WK08 A3 requires the corresponding A2 terminal and publication")
+        end
     end
     totals = Dict(stage=>0.0 for stage in keys(BPLUS_IMPLEMENTED_WAVE_CAPS))
     for (id,root) in attempts
@@ -227,6 +254,17 @@ function check_bplus_disk(root,custody_roots)
     return state
 end
 
+function verify_wk08_runtime_resources(gate,disk,reserve_field)
+    reserve = gate[reserve_field]
+    ram = gate["minimum_available_ram_bytes"]
+    reserve isa Integer && !(reserve isa Bool) && reserve>0 &&
+        disk.available_bytes >= 8 * 2^30 + reserve &&
+        disk.retained_bytes + reserve <= 24 * 2^30 || error("WK08 retained-artifact forecast is not covered")
+    present_ram = Sys.free_memory()
+    ram isa Integer && !(ram isa Bool) && ram>0 && present_ram>=ram || error("WK08 available RAM is below the case forecast")
+    return present_ram
+end
+
 function bplus_labels(built)
     labels=Dict{JuMP.ConstraintRef,NamedTuple}()
     pm=built.pm
@@ -278,32 +316,36 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
     domain,target,backend,cap = BPLUS_CORE_TARGETS[position]
     integer = domain=="I"
     pf = bplus_powerflow(position)
-    build_alpha = target=="BASE" ? 1 : 2
+    weekly = bplus_week(position)
+    build_alpha = target=="BASE" ? 1 : weekly && bplus_stage(position)=="D3" ? 3 : 2
     seconds = gate["solver_limit_s"]
     seconds isa Integer && !(seconds isa Bool) && 0<seconds<=cap ||
         error("case limit exceeds the B+ cell")
     settings=gate["production_solver_settings"]
     jsonl_encoding=get(gate,"result_jsonl_encoding","jsonl")
     jsonl_encoding in ("jsonl","jsonl+gzip") || error("Unqualified B+ result encoding")
+    !weekly || jsonl_encoding=="jsonl+gzip" || error("WK08 B+ requires the registered lossless compact encoding")
     check_d24_settings(settings,backend,integer,seconds;allow_mosek_integer=pf=="SOC-WR" && integer)
     threads = settings[backend=="mosek" ? "MSK_IPAR_NUM_THREADS" : "Threads"]
     threads==1 || error("B+ requires one solver thread")
     root = realpath(root)
-    expected_root = pf=="QCRM" ? BPLUS_REDUCED_ROOT : BPLUS_NEW_ROOT
+    reduced = pf=="QCRM" || weekly
+    expected_root = reduced ? BPLUS_REDUCED_ROOT : BPLUS_NEW_ROOT
     root==realpath(expected_root)==realpath(gate["production_root"]) &&
-        startswith(uppercase(replace(root,'\\'=>'/')),pf=="QCRM" ? "E:/" : "D:/") ||
+        startswith(uppercase(replace(root,'\\'=>'/')),reduced ? "E:/" : "D:/") ||
         error("wrong B+ custody root")
     legacy_root=realpath(BPLUS_LEGACY_ROOT)
     startswith(uppercase(replace(legacy_root,'\\'=>'/')),"E:/") ||
         error("wrong B+ historical custody root")
     custody_roots = [realpath(r) for r in (BPLUS_LEGACY_ROOT,BPLUS_NEW_ROOT,BPLUS_REDUCED_ROOT) if isdir(r)]
     length(unique(custody_roots))==length(custody_roots) || error("Duplicate B+ custody roots")
-    if pf=="QCRM"
+    if reduced
         previous = joinpath(realpath(BPLUS_NEW_ROOT),"BPLUS_CORE_ATTEMPTS","P-Q70-D24-LPACC-I-G1-A2-PSD")
         isfile(joinpath(previous,"attempt.json")) && isfile(joinpath(previous,"termination.json")) ||
             error("Booked D: attempt #032 is required in the reduced B+ account")
     end
     disk_before=check_bplus_disk(root,custody_roots)
+    ram_before = weekly ? verify_wk08_runtime_resources(gate,disk_before,"planned_new_artifact_bytes") : nothing
     monitor_out = realpath(ENV["PAPER_A_BPLUS_MEASURED_OUTPUT"])
     startswith(uppercase(replace(monitor_out,'\\'=>'/')),uppercase(replace(root,'\\'=>'/'))*"/") &&
         isfile(joinpath(monitor_out,"resource_samples.csv")) || error("B+ run must be measured inside its custody root")
@@ -329,8 +371,18 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
         build_start=time_ns()
         build_start_utc = string(now(UTC))*"Z"
         local_reference_path = target=="L-GERSH" ? gate["local_reference_path"] : nothing
-        built=build_prepared_d24(case_path,source_sha,inputs,bridge,target,build_alpha,integer;
-            series=target!="BASE",bplus_core=true,local_reference_path,pf)
+        built = if weekly
+            wk = gate["wk08"]
+            source_sha==PARENT_CASE_SHA && realpath(case_path)==realpath(gate["prepared_case_path"]) ||
+                error("WK08 registered source identity differs")
+            build_registered_wk08_dcp_c(case_path,inputs,bridge,target,build_alpha;
+                consumer_commit=gate["consumer_commit"],selection_path=wk["selection_path"],
+                qref_path=wk["qref_path"],custody=wk["custody"],admitted_base=wk["admitted_base"],
+                admitted_a2=get(wk,"admitted_a2",nothing))
+        else
+            build_prepared_d24(case_path,source_sha,inputs,bridge,target,build_alpha,integer;
+                series=target!="BASE",bplus_core=true,local_reference_path,pf)
+        end
         built.profile==gate["profile_sha256"] && built.source_hashes==gate["source_hashes"] ||
             error("profile or data hashes differ from B+ independent registration")
         build_done = time_ns()
@@ -338,7 +390,7 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
         optimizer = JuMP.optimizer_with_attributes(backend=="mosek" ? MosekTools.Optimizer : Gurobi.Optimizer,settings...)
         objective_divisor = gate["objective_divisor"]
         (;model,receipt) = probe_d24_native!(built,joinpath(audit,"native");
-            case_sha256=source_sha,optimizer,objective_divisor,allow_bplus_d=pf!="QCRM")
+            case_sha256=source_sha,optimizer,objective_divisor,allow_bplus_d=!reduced)
         for key in ("native_model_content_sha256","native_model_content_hash_scheme","column_map_sha256",
                     "solver_version","backend","native_settings","objective_divisor")
             receipt[key]==gate[key] || error("fresh native B+ readback differs: $key")
@@ -356,6 +408,7 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
             end
         end
         disk_presolve=check_bplus_disk(root,custody_roots)
+        ram_presolve=weekly ? verify_wk08_runtime_resources(gate,disk_presolve,"planned_result_export_bytes") : nothing
         attach_done = time_ns()
         attempt = joinpath(ledger,position)
         mkdir(attempt)
@@ -368,7 +421,12 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
         if target=="L-GERSH"
             identity["local_reference_sha256"] = gate["local_reference_sha256"]
         end
-        native_json(joinpath(attempt,"attempt.json"),Dict(
+        if weekly
+            identity["base_operating_admission_sha256"] = gate["wk08"]["admitted_base"]["sha256"]
+            identity["hours"] = 168
+            identity["alpha"] = build_alpha
+        end
+        attempt_info = Dict(
             "candidate_id"=>position,"wave"=>gate["stage"],"limit_s"=>seconds,"registration_sha256"=>digest,
             "solver_library_sha256"=>gate["solver_library_sha256"],
             "native_receipt_sha256"=>native_sha(joinpath(audit,"native","native_probe_receipt.json")),
@@ -377,7 +435,13 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
             "monitor_session_sha256"=>native_sha(monitor_session_path),
             "disk_before"=>disk_before,"disk_presolve"=>disk_presolve,
             "monitor_dir"=>monitor_out,"build_start_utc"=>build_start_utc,"build_end_utc"=>build_end_utc,
-            "attach_readback_wall_s"=>(attach_done-build_done)/1e9))
+            "attach_readback_wall_s"=>(attach_done-build_done)/1e9)
+        if weekly
+            attempt_info["host_free_ram_before_bytes"] = ram_before
+            attempt_info["host_free_ram_presolve_bytes"] = ram_presolve
+            attempt_info["planned_result_export_bytes"] = gate["planned_result_export_bytes"]
+        end
+        native_json(joinpath(attempt,"attempt.json"),attempt_info)
         native_json(joinpath(attempt,"position_spec.json"),merge(identity,Dict(
             "position_id"=>position,"target"=>target,"build_alpha"=>build_alpha,"integer"=>integer,
             "scenario"=>"nominal","scenario_delta_sha256"=>nothing,"source_hashes"=>built.source_hashes,
@@ -405,7 +469,7 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
         try
             SeriesBPlusResultEvidence.capture!(attempt,model;integer,attempt_id=position,
                 route=gate["route"],objective_divisor,identity,labels=bplus_labels(built),jsonl_encoding)
-            JuMP.has_values(model) && RegisteredD24Evidence.export_point!(attempt,built,position;allow_bplus_d=pf!="QCRM")
+            JuMP.has_values(model) && RegisteredD24Evidence.export_point!(attempt,built,position;allow_bplus_d=!reduced)
         catch e
             native_json(joinpath(attempt,"export_failure.json"),Dict("error"=>sprint(showerror,e),
                 "evidence_status"=>"PARTIAL_EXPORT_PRESERVED"))

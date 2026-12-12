@@ -52,12 +52,21 @@ function wk08_expression_record(expression,column)
     return [wk08_bits(constant), [[i,wk08_bits(a)] for (i,a) in sort!(collect(terms);by=first)]]
 end
 
-function wk08_operating_coefficients!(out, built, index)
+function wk08_operating_coefficients!(out, built, index; excluded_strength_rows=())
     model = built.pm.model
     column(v) = index.ids[JuMP.index(v).value]
     aliases = joinpath(out,"original_semantic_aliases.csv")
     CSV.write(aliases,index.semantic)
     rows = expected_scalar_rows(model,column)
+    for row in excluded_strength_rows
+        object = JuMP.constraint_object(row)
+        terms, constant = G3Readback.coefficients(object.func,column)
+        lo, hi = scalar_bounds(object.set)
+        signature = row_signature(terms,lo-constant,hi-constant)
+        count = get(rows,signature,0)
+        count > 0 || error("WK08 exclusion is not an attached original affine row")
+        count == 1 ? delete!(rows,signature) : (rows[signature] = count-1)
+    end
     row_payloads = Dict{String,Int}()
     for ((terms,lo,hi),duplicates) in rows
         all(isfinite(a) for (_,a) in terms) || error("Nonfinite WK08 operating coefficient")
@@ -125,11 +134,7 @@ function wk08_base_column_map!(out, index, transport)
     return (; map_path, bridge_path, interval_count=length(bridges))
 end
 
-function qualify_wk08_base(config)
-    consumer = config["consumer_commit"]
-    settings = wk08_json(config["native_settings"])
-    settings["candidate_id"] == WK08_BASE_ID && settings["consumer_commit"] == consumer &&
-        settings["backend"] == "gurobi" || error("Current WK08 native LP settings are not bound")
+function wk08_native_destination(config)
     parent = realpath(dirname(abspath(config["output"])))
     account = realpath(WK08_REDUCED_ACCOUNT)
     normwindows(path) = uppercase(replace(normpath(path),'\\'=>'/'))
@@ -146,6 +151,54 @@ function qualify_wk08_base(config)
     !ispath(out) && !islink(out) || error("WK08 qualification output must be new")
     mkdir(out)
     normwindows(realpath(out)) == normwindows(out) || error("WK08 output resolved elsewhere")
+    return (; out,account,forecast,resources)
+end
+
+function wk08_attach_native_lp!(out,model,settings,index,expected_rows)
+    optimizer = JuMP.optimizer_with_attributes(Gurobi.Optimizer,settings["attributes"]...)
+    native_dir = joinpath(out,"native")
+    mkdir(native_dir)
+    JuMP.set_optimizer(model,optimizer)
+    report = probe_gurobi!(native_dir,model,[],optimizer;retain_interval_map=true)
+    return wk08_verify_native_lp!(out,model,settings,index,expected_rows,report)
+end
+
+function wk08_verify_native_lp!(out,model,settings,index,expected_rows,report)
+    native = JuMP.unsafe_backend(model)
+    for name in ("IsMIP","IsQCP","IsQP","SolCount")
+        value = Ref{Cint}()
+        G3Readback.ok(Gurobi.GRBgetintattr(native,name,value))
+        value[] == 0 || error("WK08 native BASE is not an unsolved LP: $name")
+    end
+    libraries = unique(realpath(path) for path in Libdl.dllist()
+        if isfile(path) && occursin(r"^gurobi\d+\.dll$"i,basename(path)))
+    length(libraries) == 1 && native_sha(only(libraries)) == settings["solver_library_sha256"] ||
+        error("Actual Gurobi library differs from the current LP settings")
+    native_options = Dict(name => JuMP.get_optimizer_attribute(model,name)
+        for name in keys(settings["attributes"]))
+    native_options == settings["attributes"] || error("WK08 effective Gurobi attributes differ")
+    report["reopened_binary64_equal"] === true && report["mapped_scalar_rows"] == expected_rows &&
+        report["mapped_original_variables"] == WK08_ORIGINAL_COLUMNS ||
+        error("WK08 native LP readback is incomplete")
+    mapping = wk08_base_column_map!(out,index,report)
+    return (; report,mapping,native_options)
+end
+
+function wk08_native_runtime()
+    project = Base.active_project()
+    manifest = joinpath(dirname(project),"Manifest-v$(VERSION.major).$(VERSION.minor).toml")
+    runtime = Dict("julia_version"=>string(VERSION),
+        "executable_sha256"=>native_sha(joinpath(Sys.BINDIR,Base.julia_exename())),
+        "project_sha256"=>native_sha(project),"manifest_sha256"=>native_sha(manifest))
+    return runtime
+end
+
+function qualify_wk08_base(config)
+    consumer = config["consumer_commit"]
+    settings = wk08_json(config["native_settings"])
+    settings["candidate_id"] == WK08_BASE_ID && settings["consumer_commit"] == consumer &&
+        settings["backend"] == "gurobi" || error("Current WK08 native LP settings are not bound")
+    (; out,account,forecast,resources) = wk08_native_destination(config)
     built = build_registered_wk08_dcp_c(config["parent_case"],config["native_csv"],config["cost_bridge"],"BASE",1;
         consumer_commit=consumer,selection_path=config["selection"],qref_path=config["qref"],custody=config["custody"])
     model = built.pm.model
@@ -173,36 +226,13 @@ function qualify_wk08_base(config)
         "powerflow"=>"DCP","domain"=>"C","target"=>"BASE","alpha"=>nothing,
         "custody_sha256"=>built.custody_sha256))
 
-    optimizer = JuMP.optimizer_with_attributes(Gurobi.Optimizer,settings["attributes"]...)
     stored = sum(filesize(joinpath(out,name)) for name in readdir(out); init=0)
     push!(resources,wk08_base_resources(account,max(0,forecast-stored),"before_native_export"))
+    transport = wk08_attach_native_lp!(out,model,settings,index,operating.rows)
+    (; report,mapping,native_options) = transport
     native_dir = joinpath(out,"native")
-    mkdir(native_dir)
-    JuMP.set_optimizer(model,optimizer)
-    report = probe_gurobi!(native_dir,model,[],optimizer;retain_interval_map=true)
-    native = JuMP.unsafe_backend(model)
-    for name in ("IsMIP","IsQCP","IsQP","SolCount")
-        value = Ref{Cint}()
-        G3Readback.ok(Gurobi.GRBgetintattr(native,name,value))
-        value[] == 0 || error("WK08 native BASE is not an unsolved LP: $name")
-    end
-    libraries = unique(realpath(path) for path in Libdl.dllist()
-        if isfile(path) && occursin(r"^gurobi\d+\.dll$"i,basename(path)))
-    length(libraries) == 1 && native_sha(only(libraries)) == settings["solver_library_sha256"] ||
-        error("Actual Gurobi library differs from the current LP settings")
-    native_options = Dict(name => JuMP.get_optimizer_attribute(model,name)
-        for name in keys(settings["attributes"]))
-    native_options == settings["attributes"] || error("WK08 effective Gurobi attributes differ")
-    report["reopened_binary64_equal"] === true && report["mapped_scalar_rows"] == operating.rows &&
-        report["mapped_original_variables"] == WK08_ORIGINAL_COLUMNS ||
-        error("WK08 native LP readback is incomplete")
-    mapping = wk08_base_column_map!(out,index,report)
     push!(resources,wk08_base_resources(account,0,"after_native_readback"))
-    project = Base.active_project()
-    manifest = joinpath(dirname(project),"Manifest-v$(VERSION.major).$(VERSION.minor).toml")
-    runtime = Dict("julia_version"=>string(VERSION),
-        "executable_sha256"=>native_sha(joinpath(Sys.BINDIR,Base.julia_exename())),
-        "project_sha256"=>native_sha(project),"manifest_sha256"=>native_sha(manifest))
+    runtime = wk08_native_runtime()
     source_files = ("qualify_wk08_base_native.jl","build_registered_wk08_dcp_c.jl",
         "RegisteredOriginalCoordinates.jl","probe_registered_d24_native.jl",
         "RegisteredD24Expansion.jl","RegisteredD24Renewables.jl","prepare_registered_d24.jl")

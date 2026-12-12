@@ -62,13 +62,15 @@ function export_point!(directory, built, run_id; evaluate=JuMP.value, allow_bplu
     CSV.write(paths["variable_coordinates.csv"],coordinates)
     open(io->JSON.print(io,point),paths["physical_point.json"],"w")
     components = built.expansion
+    annual_factor = 8760.0 / length(hours)
     rows = NamedTuple[(;run_id,component="investment",raw_period_cost=missing,weight=1.0,
         weighted_cost=missing,annual_capital=evaluate(components.investment),
         objective_contribution=evaluate(components.investment),point_status="SOLVER_RETURNED_UNQUALIFIED")]
     for (component,cost) in (("generation",components.generation),("storage",components.storage),("events",components.events))
-        push!(rows,(;run_id,component,raw_period_cost=evaluate(cost),weight=365.0,
-         weighted_cost=365 * evaluate(cost),annual_capital=missing,
-         objective_contribution=365 * evaluate(cost),point_status="SOLVER_RETURNED_UNQUALIFIED"))
+        weighted = annual_factor * evaluate(cost)
+        push!(rows,(;run_id,component,raw_period_cost=evaluate(cost),weight=annual_factor,
+         weighted_cost=weighted,annual_capital=missing,
+         objective_contribution=weighted,point_status="SOLVER_RETURNED_UNQUALIFIED"))
     end
     CSV.write(paths["cost.csv"],rows)
     portfolio,operation = asset_tables(built,point,run_id)
