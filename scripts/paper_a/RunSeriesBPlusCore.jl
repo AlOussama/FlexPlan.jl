@@ -9,8 +9,9 @@ const BPLUS_CORE_ACCOUNT = "M2A_S3_S4_BPLUS_669D01D_20261205"
 const BPLUS_LEGACY_ROOT = "E:/ResearchResults/FlexPlan_UC_GSCR/" * BPLUS_CORE_ACCOUNT
 const BPLUS_NEW_ROOT = "D:/ResearchResults/FlexPlan_UC_GSCR/" * BPLUS_CORE_ACCOUNT
 const BPLUS_REDUCED_ROOT = "E:/ResearchResults/FlexPlan_UC_GSCR/M2A_S3_S4_BPLUS_REDUCED_20261211"
+const BPLUS_T02_POSITION = "P-Q70-D24-DCP-C-LOCAL-A2-PSD-EXACT_PSD"
 const BPLUS_CORE_TARGETS = Dict(
-    "P-Q70-D24-DCP-C-LOCAL-A2-PSD-EXACT_PSD" => ("C","LOCAL","mosek",1800),
+    BPLUS_T02_POSITION => ("C","LOCAL","mosek",1800),
     "P-Q70-D24-DCP-C-G0-A2-PSD-EXACT_PSD" => ("C","G0","mosek",1800),
     "P-Q70-D24-DCP-C-M0-ALL-A2-PSD" => ("C","M0-ALL","gurobi",1800),
     "P-Q70-D24-DCP-I-LOCAL-A2-PSD-EXACT_COMPLETE_EDGE_SOC" => ("I","LOCAL","gurobi",7200),
@@ -315,15 +316,23 @@ function bplus_labels(built)
         end
         built.target in ("BASE","G1") && continue
         cert=pm.ext[:paper_a_certificates][nw]
-        for (block_id,block) in enumerate(cert.kind=="LOCAL" ? cert.blocks : [cert])
+        blocks = cert.kind in ("LOCAL","LOCAL-LIFT") ? cert.blocks : [cert]
+        for (block_id,block) in enumerate(blocks)
             if hasproperty(block,:psd)
-                labels[block.psd]=(;hour=nw,family="strength_psd",key=string(block_id))
+                key = cert.kind=="LOCAL-LIFT" ? string(block.island) : string(block_id)
+                labels[block.psd]=(;hour=nw,family="strength_psd",key)
             end
             for role in (:rows,:cones)
                 hasproperty(block,role) || continue
                 for (i,row) in enumerate(getproperty(block,role))
                     labels[row]=(;hour=nw,family=string(cert.kind,"_",role),key=string(block_id,"/",i))
                 end
+            end
+        end
+        if cert.kind=="LOCAL-LIFT"
+            for singleton in cert.singletons
+                labels[singleton.row]=(;hour=nw,family="strength_local_singleton",
+                    key=string(singleton.island,"/",singleton.index))
             end
         end
     end
@@ -338,6 +347,18 @@ function bplus_labels(built)
     return labels
 end
 
+function bplus_t02_invocation(gate,position)
+    gate["route"]=="island_local_lift" ||
+        return (;macro2_route=nothing,native_c_coordinates=false)
+    position==BPLUS_T02_POSITION &&
+        gate["source_case_sha256"]=="89d9cab1a8005ba411edfa76ddd5149357caa9dc6ebe63d75001cd92f779c5d3" ||
+        error("The island LOCAL lift is bound to the exact T02 case")
+    settings = gate["production_solver_settings"]
+    settings["MSK_DPAR_INTPNT_CO_TOL_REL_GAP"]==1e-4 &&
+        settings["MSK_IPAR_NUM_THREADS"]===1 || error("T02 requires its selected native gap and one thread")
+    return (;macro2_route=:island_local_lift,native_c_coordinates=true)
+end
+
 function bplus_terminal_attribute(f)
     try
         return SeriesBPlusResultEvidence.optional(f)
@@ -350,6 +371,7 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
     started = time_ns()
     gate = bplus_registration(registration,digest,position)
     verify_bplus_execution_sources(gate)
+    invocation = bplus_t02_invocation(gate,position)
     domain,target,backend,cap = BPLUS_CORE_TARGETS[position]
     integer = domain=="I"
     pf = bplus_powerflow(position)
@@ -418,7 +440,8 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
                 admitted_a2=get(wk,"admitted_a2",nothing))
         else
             build_prepared_d24(case_path,source_sha,inputs,bridge,target,build_alpha,integer;
-                series=target!="BASE",bplus_core=true,local_reference_path,pf)
+                series=target!="BASE",bplus_core=true,local_reference_path,pf,
+                macro2_route=invocation.macro2_route)
         end
         built.profile==gate["profile_sha256"] && built.source_hashes==gate["source_hashes"] ||
             error("profile or data hashes differ from B+ independent registration")
@@ -505,7 +528,8 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
         export_start=time_ns()
         try
             SeriesBPlusResultEvidence.capture!(attempt,model;integer,attempt_id=position,
-                route=gate["route"],objective_divisor,identity,labels=bplus_labels(built),jsonl_encoding)
+                route=gate["route"],objective_divisor,identity,labels=bplus_labels(built),jsonl_encoding,
+                native_c_coordinates=invocation.native_c_coordinates)
             JuMP.has_values(model) && RegisteredD24Evidence.export_point!(attempt,built,position;allow_bplus_d=!reduced)
         catch e
             native_json(joinpath(attempt,"export_failure.json"),Dict("error"=>sprint(showerror,e),
