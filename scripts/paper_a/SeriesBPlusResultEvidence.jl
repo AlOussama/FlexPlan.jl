@@ -40,6 +40,111 @@ serializable(x::AbstractFloat) = isfinite(x) ? x : string(x)
 serializable(x) = x
 jsonline(io,x) = println(io,JSON.json(x))
 
+dual_coordinate(backend,index) = nothing
+
+dual_coordinate(backend::Gurobi.Optimizer,index::MOI.ConstraintIndex{MOI.VariableIndex}) =
+    (;kind="column_bound",ordinal=Int(Gurobi.c_column(backend,index)),index_base=0)
+
+dual_coordinate(backend::Gurobi.Optimizer,index::MOI.ConstraintIndex{MOI.ScalarAffineFunction{Float64}}) =
+    (;kind="linear_row",ordinal=Gurobi._info(backend,index).row-1,index_base=0)
+
+dual_coordinate(backend::Gurobi.Optimizer,index::Union{
+    MOI.ConstraintIndex{MOI.ScalarQuadraticFunction{Float64}},
+    MOI.ConstraintIndex{MOI.VectorOfVariables,MOI.SecondOrderCone}}) =
+    (;kind="quadratic_row",ordinal=Gurobi._info(backend,index).row-1,index_base=0)
+
+dual_coordinate(backend::MosekTools.Optimizer,index::MOI.ConstraintIndex{MOI.VariableIndex}) =
+    (;kind="column_bound",ordinal=Int(MosekTools.column(backend,MOI.VariableIndex(index.value)).value),index_base=1)
+
+dual_coordinate(backend::MosekTools.Optimizer,index::MOI.ConstraintIndex{MOI.ScalarAffineFunction{Float64}}) =
+    (;kind="linear_row",ordinal=Int(MosekTools.row(backend,index)),index_base=1)
+
+dual_coordinate(::MosekTools.Optimizer,
+    index::MOI.ConstraintIndex{MOI.VectorOfVariables,MOI.PositiveSemidefiniteConeTriangle}) =
+    (;kind="psd_bar",ordinal=index.value,index_base=1)
+
+"""Serialize the MOI-to-C joins independently of result availability."""
+function native_dual_coordinates!(io,backend)
+    mapped = missing = 0
+    for (F,S) in MOI.get(backend,MOI.ListOfConstraintTypesPresent())
+        family = string(F,"-in-",S)
+        for index in MOI.get(backend,MOI.ListOfConstraintIndices{F,S}())
+            coordinate = dual_coordinate(backend,index)
+            if coordinate===nothing
+                missing += 1
+            else
+                mapped += 1
+            end
+            jsonline(io,(;family,native_moi_index=index.value,native_c_coordinate=coordinate,
+                map_status=coordinate===nothing ? "UNMAPPED_NATIVE_FAMILY" : "NATIVE_C_COORDINATE_ONLY"))
+        end
+    end
+    return (;mapped,missing)
+end
+
+function gurobi_c_results(backend,result,primal_status,dual_status)
+    # Gurobi C array attributes describe the current solution only. Do not copy
+    # one solution's array to other ordinals or treat an unavailable array as zero.
+    result==1 && (primal_status!=MOI.NO_SOLUTION || dual_status!=MOI.NO_SOLUTION) ||
+        return (;availability="NO_CURRENT_RESULT",arrays=nothing)
+    requested = Pair{String,String}[]
+    if primal_status in (MOI.INFEASIBILITY_CERTIFICATE,MOI.NEARLY_INFEASIBILITY_CERTIFICATE)
+        push!(requested,"UnbdRay"=>"NumVars")
+    elseif primal_status!=MOI.NO_SOLUTION
+        push!(requested,"X"=>"NumVars")
+    end
+    if dual_status in (MOI.INFEASIBILITY_CERTIFICATE,MOI.NEARLY_INFEASIBILITY_CERTIFICATE)
+        push!(requested,"FarkasDual"=>"NumConstrs")
+    elseif dual_status!=MOI.NO_SOLUTION
+        append!(requested,("Pi"=>"NumConstrs","QCPi"=>"NumQConstrs","RC"=>"NumVars"))
+    end
+    arrays = Dict{String,Any}()
+    for (attr,count_attr) in requested
+        dim = Ref{Cint}()
+        Gurobi._check_ret(backend,Gurobi.GRBgetintattr(backend,count_attr,dim))
+        arrays[attr] = optional() do
+            data = Vector{Float64}(undef,dim[])
+            if !isempty(data)
+                Gurobi._check_ret(backend,Gurobi.GRBgetdblattrarray(backend,attr,0,dim[],data))
+            end
+            return serializable(data)
+        end
+    end
+    return (;availability="CHECK_INDIVIDUAL_ARRAYS",index_base=0,arrays)
+end
+
+function mosek_result_array(f)
+    try
+        return (;value=serializable(f()),reason=nothing)
+    catch e
+        e isa Mosek.MosekError || rethrow()
+        return (;value=nothing,reason="MOSEK_API_CODE_$(e.rcode)")
+    end
+end
+
+function mosek_c_results(backend,result,primal_status,dual_status)
+    primal_status!=MOI.NO_SOLUTION || dual_status!=MOI.NO_SOLUTION ||
+        return (;availability="NO_CURRENT_RESULT",arrays=nothing)
+    which = backend.solutions[result].whichsol
+    task = backend.task
+    bars = 1:Mosek.getnumbarvar(task)
+    arrays = Dict{String,Any}()
+    if primal_status!=MOI.NO_SOLUTION
+        arrays["xx"] = mosek_result_array(() -> Mosek.getxx(task,which))
+        arrays["barxj"] = [mosek_result_array(() -> Mosek.getbarxj(task,which,j)) for j in bars]
+    end
+    if dual_status!=MOI.NO_SOLUTION
+        arrays["y"] = mosek_result_array(() -> Mosek.gety(task,which))
+        arrays["slc"] = mosek_result_array(() -> Mosek.getslc(task,which))
+        arrays["suc"] = mosek_result_array(() -> Mosek.getsuc(task,which))
+        arrays["slx"] = mosek_result_array(() -> Mosek.getslx(task,which))
+        arrays["sux"] = mosek_result_array(() -> Mosek.getsux(task,which))
+        arrays["barsj"] = [mosek_result_array(() -> Mosek.getbarsj(task,which,j)) for j in bars]
+    end
+    return (;availability="CHECK_INDIVIDUAL_ARRAYS",index_base=1,
+        solution_type=string(which),bar_encoding="MOSEK_LOWER_TRIANGLE_COLUMN_MAJOR",arrays)
+end
+
 function native_constraint_results(io,backend,result,dual_status)
     written = 0
     missing = Dict{String,Int}()
@@ -230,7 +335,7 @@ function gzip_result_identity(path)
 end
 
 function capture!(directory,model;integer,attempt_id,route,objective_divisor,identity,labels=Dict(),
-                  jsonl_encoding="jsonl")
+                  jsonl_encoding="jsonl",native_c_coordinates=false)
     jsonl_encoding in ("jsonl","jsonl+gzip") || error("Unknown B+ result stream encoding")
     compressed = jsonl_encoding=="jsonl+gzip"
     backend = JuMP.unsafe_backend(model)
@@ -257,7 +362,15 @@ function capture!(directory,model;integer,attempt_id,route,objective_divisor,ide
     primal_path = joinpath(directory,"jump_variable_primal"*suffix)
     original_path = joinpath(directory,"original_constraint_result"*suffix)
     path = joinpath(directory,"result_availability.json")
-    any(ispath,(dual_path,primal_path,original_path,path)) && error("result evidence already exists")
+    coordinate_path = joinpath(directory,"native_constraint_coordinates"*suffix)
+    any(ispath,(dual_path,primal_path,original_path,path,coordinate_path)) && error("result evidence already exists")
+    if native_c_coordinates
+        summary["native_c_coordinates"] = open_result_stream(coordinate_path,compressed) do io
+            native_dual_coordinates!(io,backend)
+        end
+        summary["native_c_coordinate_stream"] = compressed ? gzip_result_identity(coordinate_path) :
+            (;file=basename(coordinate_path),sha256=open(io->bytes2hex(sha256(io)),coordinate_path))
+    end
     open_result_stream(dual_path,compressed) do dual_io
         open_result_stream(primal_path,compressed) do primal_io
             open_result_stream(original_path,compressed) do original_io
@@ -288,6 +401,14 @@ function capture!(directory,model;integer,attempt_id,route,objective_divisor,ide
                     native_primal_objective=primal==MOI.NO_SOLUTION ? nothing :
                         optional(() -> MOI.get(backend,MOI.ObjectiveValue(result))),
                     native_dual_objective,raw_duals,original_rows))
+                if native_c_coordinates && !integer && backend isa Gurobi.Optimizer
+                    # Preserve unsplit RC alongside MOI's estimated allocation to bounds.
+                    summary["results"][end] = merge(summary["results"][end],
+                        (;raw_gurobi_c_result=gurobi_c_results(backend,result,primal,dual)))
+                elseif native_c_coordinates && !integer && backend isa MosekTools.Optimizer
+                    summary["results"][end] = merge(summary["results"][end],
+                        (;raw_mosek_c_result=mosek_c_results(backend,result,primal,dual)))
+                end
             end
             end
         end
