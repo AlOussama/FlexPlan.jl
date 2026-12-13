@@ -483,7 +483,7 @@ function _paper_a_validate_full37_template(pm,template)
         _paper_a_series(pm.data) && f isa SeriesVectorGSCR ? "M0-ALL" :
         _paper_a_series(pm.data) && f isa SeriesColumnGSCR ? "L-COL" :
         _paper_a_series(pm.data) && f isa FixedLocalScalingGSCR ? "L-GERSH" :
-        (_paper_a_registered_d24(pm.data) || week_dcp_c) && f isa LocalRankOneGSCR ? "LOCAL" :
+        (_paper_a_registered_d24(pm.data) || week_dcp_c) && f isa Union{LocalRankOneGSCR,IslandLocalLiftGSCR} ? "LOCAL" :
         (_paper_a_registered_d24(pm.data) || week_dcp_c) && f isa NoGSCR ? "BASE" : nothing
     id==spec["variant"]["formulation"] || throw(ArgumentError("Full37 template formulation mismatch"))
     _paper_a_validate_series_policy(pm.data,f)

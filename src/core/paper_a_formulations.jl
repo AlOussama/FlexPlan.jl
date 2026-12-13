@@ -42,6 +42,9 @@ struct LocalRankOneGSCR{T<:Union{ExactPSDGSCR,ExactEdgeSOCGSCR}} <: AbstractPape
     route::T
 end
 
+"""Exact affine island lift for registered D24 SERIES_V1 LOCAL at alpha=2."""
+struct IslandLocalLiftGSCR <: AbstractPaperAFormulation end
+
 struct FixedScalingGSCR <: AbstractPaperAFormulation
     r::Vector{Float64}
     provenance::String
@@ -160,9 +163,73 @@ function _paper_a_formulation!(pm,nw,f::AbstractPaperAFormulation)
     _paper_a_validate_series_policy(pm.data,f)
     x=_paper_a_online_expressions!(pm,nw)
     _paper_a_anchor!(pm,nw,x.b_src)
-    c=add_paper_a_constraints!(pm.model,x.B,x.p_fl,x.M,f;alpha=_uc_gscr_g_min(pm,nw))
+    alpha = _uc_gscr_g_min(pm,nw)
+    if f isa IslandLocalLiftGSCR
+        ref = _PM.ref(pm,nw,:paper_a_regional)
+        region_index = Dict(region=>i for (i,region) in enumerate(ref.regions))
+        islands = [[region_index[ref.bus_to_region[bus]] for bus in island] for island in ref.islands]
+        c = add_paper_a_constraints!(pm.model,x.B,x.p_fl,x.M,f;alpha,islands)
+    else
+        c = add_paper_a_constraints!(pm.model,x.B,x.p_fl,x.M,f;alpha)
+    end
     get!(pm.ext,:paper_a_certificates,Dict{Int,Any}())[nw]=c
     return c
+end
+
+function add_paper_a_constraints!(model,B,p,M,::IslandLocalLiftGSCR;alpha,islands)
+    n = length(p)
+    size(B) == size(M) == (n,n) || throw(DimensionMismatch("B/S/M"))
+    alpha == 2 || throw(ArgumentError("Registered LOCAL-LIFT requires alpha=2"))
+    !isempty(islands) && all(!isempty,islands) && sort(vcat(islands...)) == collect(1:n) ||
+        throw(ArgumentError("LOCAL-LIFT requires the complete AC island partition"))
+    component = zeros(Int,n)
+    for (k,I) in enumerate(islands)
+        component[I] .= k
+    end
+    for j in 1:n, i in 1:j-1
+        a = JuMP.AffExpr(0.0) + B[i,j]
+        b = JuMP.AffExpr(0.0) + B[j,i]
+        isempty(a.terms) && isfinite(a.constant) && JuMP.isequal_canonical(a,b) &&
+            (component[i] == component[j] ? a.constant <= 0 : iszero(a.constant)) ||
+            throw(ArgumentError("LOCAL-LIFT requires fixed symmetric Z edges within AC islands"))
+    end
+    # Test the binary scale before constructing the model. The exact lift uses p/2.
+    halves = map(p) do exposure
+        p_i = JuMP.AffExpr(0.0) + exposure
+        half = p_i / 2
+        isfinite(p_i.constant) && all(isfinite,values(p_i.terms)) &&
+            JuMP.isequal_canonical(2 * half,p_i) ||
+            throw(ArgumentError("LOCAL-LIFT exposure is not reversibly scaled"))
+        half
+    end
+    blocks = NamedTuple[]
+    singletons = NamedTuple[]
+    for (k,I) in enumerate(islands)
+        if length(I) == 1
+            i = only(I)
+            row = JuMP.@constraint(model,M[i,i] >= 0)
+            push!(singletons,(;island=k,index=i,row))
+            continue
+        end
+        m = length(I)
+        X = [JuMP.AffExpr(0.0) for i in 1:2m, j in 1:2m]
+        for j in 1:m, i in 1:j
+            X[i,j] = X[j,i] = JuMP.AffExpr(0.0) + B[I[i],I[j]]
+        end
+        w = JuMP.VariableRef[]
+        for i in 1:m
+            X[i,m+i] = X[m+i,i] = JuMP.AffExpr(0.0) + p[I[i]]
+            X[m+i,m+i] = halves[I[i]]
+            for j in i+1:m
+                v = JuMP.@variable(model,base_name="local_lift_w")
+                push!(w,v)
+                X[m+i,m+j] = X[m+j,m+i] = JuMP.AffExpr(0.0) + v
+            end
+        end
+        psd = JuMP.@constraint(model,Symmetric(X) in JuMP.PSDCone())
+        push!(blocks,(;kind="LOCAL-LIFT",island=k,indices=copy(I),psd,w))
+    end
+    return (;kind="LOCAL-LIFT",blocks,singletons)
 end
 
 """Finish a deliberately deferred Paper-A build with added GFL exposure.

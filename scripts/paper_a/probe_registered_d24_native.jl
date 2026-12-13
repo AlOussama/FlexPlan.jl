@@ -87,7 +87,7 @@ end
 
 function strength_blocks(pm)
     return [block for (_,certificate) in sort!(collect(get(pm.ext,:paper_a_certificates,Dict()));by=first)
-        for block in (certificate.kind=="LOCAL" ? certificate.blocks : (certificate,))]
+        for block in (certificate.kind in ("LOCAL","LOCAL-LIFT") ? certificate.blocks : (certificate,))]
 end
 
 function psd_matrix(block)
@@ -525,7 +525,7 @@ function scale_qcrm_small_scalar_rows!(out, model)
     return (;sha256=native_sha(path),count=length(rows))
 end
 
-function probe_mosek!(out, model, blocks; socwr=false, qcrm=false)
+function probe_mosek!(out, model, blocks; socwr=false, qcrm=false, block_coordinates=nothing)
     angle_sha = socwr || qcrm ? socwr_angle_rows!(out,model) : nothing
     qcrm_scaling = qcrm ? scale_qcrm_small_scalar_rows!(out,model) : nothing
     qcrm_rows = qcrm ? qcrm_operating_cones!(model) : nothing
@@ -540,7 +540,8 @@ function probe_mosek!(out, model, blocks; socwr=false, qcrm=false)
     else
         NativeStrengthReference.configure_g0!(model)
         matrices = Dict(i=>psd_matrix(c) for (i,c) in enumerate(blocks))
-        report = NativeStrengthReference.export_g0!(out,model,matrices)
+        metadata = isnothing(block_coordinates) ? Dict() : Dict("block_coordinates"=>block_coordinates)
+        report = NativeStrengthReference.export_g0!(out,model,matrices;metadata)
     end
     native = JuMP.unsafe_backend(model)
     mapped_columns = Dict(v=>Int(MosekTools.column(native,JuMP.optimizer_index(v)).value) for v in JuMP.all_variables(model))
@@ -659,11 +660,13 @@ end
 function probe_d24_native!(built, output; case_sha256, optimizer=nothing, objective_divisor=1.0,
                            allow_bplus_d=false, retain_interval_map=false)
     parent = realpath(dirname(abspath(output)))
-    drive_prefix = allow_bplus_d ?
+    macro2 = get(built,:macro2_route,nothing)
+    drive_prefix = macro2!==nothing ? macro2_custody_prefix(parent) : allow_bplus_d ?
         "D:/RESEARCHRESULTS/FLEXPLAN_UC_GSCR/M2A_S3_S4_BPLUS_669D01D_20261205/" : "E:/"
     Sys.iswindows() && startswith(uppercase(replace(parent,'\\'=>'/')),drive_prefix) ||
         error("Resolved native output parent is outside the authorized location")
-    diskstat(parent).available >= 1_000_000_000 || error("Insufficient disk space for native evidence")
+    diskstat(parent).available >= (macro2===nothing ? 1_000_000_000 : 8 * 2^30) ||
+        error("Insufficient disk space for native evidence")
     out = joinpath(parent,basename(output))
     mkdir(out)
     model = built.pm.model
@@ -680,20 +683,32 @@ function probe_d24_native!(built, output; case_sha256, optimizer=nothing, object
     lpacc = hasproperty(built,:pf) && built.pf=="LPACC"
     socwr = hasproperty(built,:pf) && built.pf=="SOC-WR"
     qcrm = hasproperty(built,:pf) && built.pf=="QCRM"
-    socwr_qcp = socwr && built.integer && built.target in ("G0","LOCAL","M0-ALL","G2")
-    backend = qcrm || (socwr && !socwr_qcp) || (conic && !built.integer && !lpacc) ? :mosek : :gurobi
+    socwr_qcp = socwr && (built.integer || macro2==:unscaled_edge) && built.target in ("G0","LOCAL","M0-ALL","G2")
+    backend = macro2==:unscaled_edge ? :gurobi :
+        qcrm || (socwr && !socwr_qcp) || (conic && !built.integer && !lpacc) ? :mosek : :gurobi
     opt = isnothing(optimizer) ? NativeG3Solver.optimizer(;backend) : optimizer
     NativeG3Solver.is_native(opt) && NativeG3Solver.backend_name(opt)==(backend==:mosek ? "MOSEK" : "Gurobi") ||
         error("Native probe optimizer does not support this registered route")
+    if macro2==:unscaled_edge
+        settings = NativeG3Solver.recorded_options(opt)
+        get(settings,"NonConvex",nothing)==0 && get(settings,"Threads",nothing)==1 &&
+            get(settings,"QCPDual",nothing)==1 || error("Macro 2 Gurobi requires guarded continuous QCP dual settings")
+    end
     start = time_ns()
     angle_sha = socwr_qcp ? socwr_angle_rows!(out,model) : nothing
     operating_lift_sha = socwr_qcp ? lift_socwr_operating_quadratics!(out,model,conic ? blocks : []) : nothing
     JuMP.set_optimizer(model,opt)
     explicit_quadratics=built.target=="L-COL" || lpacc || socwr_qcp
-    quadratic_coordinate_path=lpacc ? joinpath(out,"original_quadratic_coordinates.json") : nothing
+    quadratic_coordinate_path=lpacc || (macro2!==nothing && socwr_qcp) ?
+        joinpath(out,"original_quadratic_coordinates.json") : nothing
+    block_coordinates = macro2==:island_local_lift ?
+        [(;hour,island=block.island,indices=block.indices,
+            w_jump_indices=[JuMP.index(v).value for v in block.w])
+            for (hour,certificate) in sort!(collect(built.pm.ext[:paper_a_certificates]);by=first)
+            for block in certificate.blocks] : nothing
     report = backend == :gurobi ? probe_gurobi!(out,model,conic ? blocks : [],opt;
         explicit_quadratics,quadratic_coordinate_path,retain_interval_map) :
-        probe_mosek!(out,model,conic ? blocks : [];socwr,qcrm)
+        probe_mosek!(out,model,conic ? blocks : [];socwr,qcrm,block_coordinates)
     native = JuMP.unsafe_backend(model)
     if socwr && built.integer
         report["native_problem_class"] = socwr_qcp ? "MIQCP" : "MISOCP"
@@ -705,7 +720,14 @@ function probe_d24_native!(built, output; case_sha256, optimizer=nothing, object
         qcp_class, mip_class = Ref{Cint}(), Ref{Cint}()
         G3Readback.ok(Gurobi.GRBgetintattr(native,"IsQCP",qcp_class))
         G3Readback.ok(Gurobi.GRBgetintattr(native,"IsMIP",mip_class))
-        qcp_class[]==1 && mip_class[]==1 || error("SOC-WR exact lift must be a native MIQCP")
+        qcp_class[]==1 && mip_class[]==Int(built.integer) || error("SOC-WR exact lift native class differs")
+        report["native_problem_class"] = built.integer ? "MIQCP" : "QCP"
+    end
+    if macro2!==nothing
+        report["macro2_route"] = string(macro2)
+        report["powerflow"] = built.pf
+        isnothing(quadratic_coordinate_path) ||
+            (report["original_quadratic_coordinate_sha256"] = native_sha(quadratic_coordinate_path))
     end
     meta = Dict("optimization_performed"=>false,"backend"=>string(backend),
         "status"=>backend==:mosek && ((!socwr && !qcrm) || (qcrm && built.target=="G0")) ?
@@ -741,6 +763,15 @@ function probe_d24_native!(built, output; case_sha256, optimizer=nothing, object
         "mosek-task-tar-git-sha256-v1" : "sha256-raw-bytes-v1"
     native_json(joinpath(out,"native_probe_receipt.json"),receipt)
     return (;model,receipt)
+end
+
+function macro2_custody_prefix(path)
+    resolved = uppercase(replace(realpath(path),'\\'=>'/')) * "/"
+    roots = ("E:/RESEARCHRESULTS/FLEXPLAN_UC_GSCR/M2A_MACRO2_5D2D0AE/",
+             "D:/RESEARCHRESULTS/FLEXPLAN_UC_GSCR/M2A_MACRO2_5D2D0AE/")
+    candidates = filter(root->startswith(resolved,root),roots)
+    length(candidates)==1 || error("Macro 2 output must resolve within its dedicated E: or D: custody")
+    return only(candidates)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__

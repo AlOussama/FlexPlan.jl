@@ -55,10 +55,14 @@ end
 """Read a separately verified prepared slice using its recorded raw-byte digest."""
 function build_prepared_d24(case_path, expected_case_sha, native_csv_dir, cost_bridge, target, alpha, integer;
                             scenario="nominal", series=false, anchor=nothing, bplus_core=false, pf="DCP",
-                            local_reference_path=nothing)
+                            local_reference_path=nothing, macro2_route=nothing)
     if pf!="DCP"
         expected_case_sha=="d6e00d50680ee2e03581123ec07ff47f139005e9e6897176c742891bc8df7dde" ||
             error("B+ P/Q requires the independently qualified D24 QBOX case identity")
+    end
+    if macro2_route!==nothing && pf=="DCP"
+        expected_case_sha=="89d9cab1a8005ba411edfa76ddd5149357caa9dc6ebe63d75001cd92f779c5d3" ||
+            error("Macro 2 DCP requires the ratified prepared case identity")
     end
     bytes = read(case_path)
     bytes2hex(sha256(bytes)) == expected_case_sha || error("prepared D24 case SHA-256 mismatch")
@@ -73,12 +77,12 @@ function build_prepared_d24(case_path, expected_case_sha, native_csv_dir, cost_b
     local_reference = isnothing(local_reference_path) ? nothing :
         registered_d24_local_reference(local_reference_path,expected_case_sha,data)
     return _build_d24_variant(data,chronology,input,target,alpha,integer;scenario,series,anchor,bplus_core,pf,
-        local_reference)
+        local_reference,macro2_route)
 end
 # Internal entry point for batches prepared once by the authenticated parent reader.
 function _build_d24_variant(common, chronology, input, target, alpha, integer;
                             scenario="nominal", series=false, anchor=nothing, bplus_core=false, pf="DCP",
-                            local_reference=nothing)
+                            local_reference=nothing,macro2_route=nothing)
     (target in ("BASE","LOCAL","G0","G1","G2") || (series && target in ("M0-ALL","L-COL","L-GERSH"))) ||
         error("unregistered D24 target")
     if bplus_core
@@ -95,6 +99,12 @@ function _build_d24_variant(common, chronology, input, target, alpha, integer;
     end
     anchor===nothing || (series && target in ("LOCAL","L-COL")) ||
         error("SERIES_ANCHOR requires the selected LOCAL domain comparison")
+    if macro2_route!==nothing
+        bplus_core && series && scenario=="nominal" && !integer && alpha==2 && anchor===nothing &&
+            ((macro2_route==:unscaled_edge && target=="G0" && pf in ("DCP","SOC-WR")) ||
+             (macro2_route==:island_local_lift && target=="LOCAL" && pf=="DCP")) ||
+            error("Macro 2 route is outside its registered D24 target")
+    end
     target!="L-COL" || anchor!==nothing || error("L-COL requires a qualified anchor")
     reactive = pf!="DCP"
     q_policy = get(common,"paper_a_ac_terminal_policy",nothing)
@@ -136,13 +146,13 @@ function _build_d24_variant(common, chronology, input, target, alpha, integer;
     if reactive
         spec["registered_d24_powerflow"] = pf
     end
-    edge_strength = integer || (pf=="LPACC" && target in ("G0","LOCAL")) ||
+    edge_strength = macro2_route==:unscaled_edge || integer || (pf=="LPACC" && target in ("G0","LOCAL")) ||
         (pf in ("SOC-WR","QCRM") && target=="LOCAL")
     route = edge_strength ? FP.ExactEdgeSOCGSCR() : FP.ExactPSDGSCR()
     formulation = if target=="BASE"
         FP.NoGSCR()
     elseif target=="LOCAL"
-        FP.LocalRankOneGSCR(route)
+        macro2_route==:island_local_lift ? FP.IslandLocalLiftGSCR() : FP.LocalRankOneGSCR(route)
     elseif target=="G0"
         route
     elseif target=="G1"
@@ -201,6 +211,7 @@ function _build_d24_variant(common, chronology, input, target, alpha, integer;
         ref_extensions=[FP.ref_add_gen!,FP.ref_add_storage!,FP.ref_add_ne_storage!,FP.ref_add_uc_gscr_block!])
     expansion = RegisteredD24Expansion.attach!(pm,input;reactive)
     integer || JuMP.relax_integrality(pm.model)
-    return (;pm,expansion,profile,chronology=data["paper_a_registered_d24"],model_formulation,target,scenario,pf,
+    built = (;pm,expansion,profile,chronology=data["paper_a_registered_d24"],model_formulation,target,scenario,pf,
         alpha=target=="BASE" ? nothing : alpha,integer,source_hashes=input.source_hashes)
+    return isnothing(macro2_route) ? built : merge(built,(;macro2_route))
 end

@@ -38,7 +38,7 @@ function _paper_a_validate_series_policy(data,f)
         elseif f isa SeriesColumnGSCR
             throw(ArgumentError("L-COL needs the bound SERIES_ANCHOR policy"))
         end
-    elseif anchor !== nothing || f isa Union{SeriesVectorGSCR,SeriesColumnGSCR,FixedLocalScalingGSCR}
+    elseif anchor !== nothing || f isa Union{SeriesVectorGSCR,SeriesColumnGSCR,FixedLocalScalingGSCR,IslandLocalLiftGSCR}
         throw(ArgumentError("series route requires SERIES_V1"))
     end
 end
