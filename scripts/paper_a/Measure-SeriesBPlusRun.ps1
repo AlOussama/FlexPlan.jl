@@ -1,7 +1,9 @@
 param(
     [Parameter(Mandatory)][string]$Julia,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [Parameter(Mandatory)][string[]]$JuliaArguments
+    [Parameter(Mandatory)][string[]]$JuliaArguments,
+    [int]$WallLimitMilliseconds,
+    [int]$TerminationReserveMilliseconds
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,18 +35,46 @@ function Get-BPlusPhasePeak($Samples, $Start, $Stop) {
     return @{ availability=$status; count=$observations.Count; peak=$peak }
 }
 
+function Write-BPlusGuardReceipt($Path, $Value) {
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($Value | ConvertTo-Json -Compress -Depth 4))
+    $temporary = $Path + '.pending'
+    $stream = [IO.FileStream]::new($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) }
+    finally { $stream.Dispose() }
+    [IO.File]::Move($temporary, $Path)
+}
+
+$guarded = $PSBoundParameters.ContainsKey('WallLimitMilliseconds') -or
+    $PSBoundParameters.ContainsKey('TerminationReserveMilliseconds')
+if ($guarded -and !($TerminationReserveMilliseconds -gt 0 -and
+    $TerminationReserveMilliseconds -lt $WallLimitMilliseconds -and $WallLimitMilliseconds -le 1800000)) {
+    throw 'Require 0 < termination reserve < wall limit <= 1800000 ms'
+}
+
 $out = (Resolve-Path -LiteralPath $OutputDirectory).ProviderPath
 $accounts = @(
     'D:\ResearchResults\FlexPlan_UC_GSCR\M2A_S3_S4_BPLUS_669D01D_20261205\',
     'E:\ResearchResults\FlexPlan_UC_GSCR\M2A_S3_S4_BPLUS_REDUCED_20261211\'
 )
+$t02Root = 'D:\ResearchResults\FlexPlan_UC_GSCR\T02_OPERATIONAL_CLOSEOUT_20261214\'
+$accounts += $t02Root
 if (!($accounts | Where-Object { $out.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) })) {
     throw 'Output is outside the authorized B+ custody roots'
 }
 $drive = [IO.Path]::GetPathRoot($out)[0]
-$volume = Get-Volume -DriveLetter $drive
-if ($volume.SizeRemaining -lt 8GB) { throw 'Production drive free space is below the B+ headroom floor' }
+$t02Output = $out.StartsWith($t02Root, [StringComparison]::OrdinalIgnoreCase)
+$minimumFree = if ($t02Output) { 32GB } else { 8GB }
+$freeBytes = if ($guarded -or $t02Output) { [IO.DriveInfo]::new([string]$drive).AvailableFreeSpace } else {
+    (Get-Volume -DriveLetter $drive).SizeRemaining
+}
+if ($freeBytes -lt $minimumFree) {
+    throw 'Production drive free space is below the applicable retention and headroom floor'
+}
 $paths = @('resource_samples.csv','process_observation.json','julia.stdout.log','julia.stderr.log','measured_phases.json','monitor_session.json')
+if ($guarded) {
+    $paths += @('wall_guard_pending.json','wall_guard_pending.json.pending','wall_guard_terminal.json',
+        'wall_guard_terminal.json.pending','monitor_session.json.pending')
+}
 foreach ($name in $paths) {
     if (Test-Path -LiteralPath (Join-Path $out $name)) { throw "Evidence already exists: $name" }
 }
@@ -64,8 +94,17 @@ $summary = [ordered]@{
 }
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $samplePath = Join-Path $out 'resource_samples.csv'
-$writer = [IO.StreamWriter]::new($samplePath, $false, [Text.UTF8Encoding]::new($false))
+$utf8 = [Text.UTF8Encoding]::new($false)
+$writer = if ($guarded) {
+    $stream = [IO.FileStream]::new($samplePath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+    [IO.StreamWriter]::new($stream, $utf8)
+} else {
+    [IO.StreamWriter]::new($samplePath, $false, $utf8)
+}
 $proc = $null
+$guard = $null
+$guardAttached = $false
+$guardCheckpointSha = $null
 $samples = 0
 $nativePeak = 0L
 $observedPeak = 0L
@@ -83,9 +122,37 @@ try {
         '"' + $arg + '"'
     }
     [Environment]::SetEnvironmentVariable($measureKey, $out, 'Process')
+    if ($guarded) {
+        $guardSource = Join-Path $PSScriptRoot 'SeriesBPlusWallGuard.cs'
+        if ('SeriesBPlusWallGuard' -as [type]) { throw 'Start the guarded run in a fresh PowerShell process' }
+        $guardSourceSha = (Get-FileHash -LiteralPath $guardSource).Hash.ToLowerInvariant()
+        Add-Type -Path $guardSource
+        if ((Get-FileHash -LiteralPath $guardSource).Hash.ToLowerInvariant() -ne $guardSourceSha) {
+            throw 'Wall guard source changed while loading'
+        }
+        $checkpoint = Join-Path $out 'wall_guard_pending.json'
+        Write-BPlusGuardReceipt $checkpoint ([ordered]@{
+            state='PRE_LAUNCH'
+            monitor_sha256=(Get-FileHash -LiteralPath $PSCommandPath).Hash.ToLowerInvariant()
+            guard_source_sha256=$guardSourceSha
+            deadline_ms=$WallLimitMilliseconds
+            termination_reserve_ms=$TerminationReserveMilliseconds
+            clock='GetTickCount64 includes suspended time; QueryUnbiasedInterruptTime counts awake time'
+            clock_origin='Armed before launching the root process'
+            scope='Whole invocation, including build and export'
+            suspend_protection='Transient SystemRequired request on AC; explicit suspend is not prevented'
+            suspend_admission_proven=$false
+        })
+        $guardCheckpointSha = (Get-FileHash -LiteralPath $checkpoint).Hash.ToLowerInvariant()
+        $guard = [SeriesBPlusWallGuard]::new($WallLimitMilliseconds, $TerminationReserveMilliseconds)
+    }
     $proc = Start-Process -FilePath $Julia -ArgumentList $quoted -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput (Join-Path $out 'julia.stdout.log') `
         -RedirectStandardError (Join-Path $out 'julia.stderr.log')
+    if ($guarded) {
+        $guard.Attach($proc)
+        $guardAttached = $true
+    }
     $summary.root_pid = $proc.Id
     $sessionPath=Join-Path $out 'monitor_session.json'
     $session = [ordered]@{
@@ -94,7 +161,12 @@ try {
         observer_pid=$PID
         start_utc=$summary.start_utc
     }
-    [IO.File]::WriteAllText($sessionPath, ($session | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+    if ($guarded) {
+        $session.wall_guard_checkpoint_sha256 = $guardCheckpointSha
+        Write-BPlusGuardReceipt $sessionPath $session
+    } else {
+        [IO.File]::WriteAllText($sessionPath, ($session | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+    }
     $summary.status = 'MONITORING'
     while (!$proc.HasExited) {
         try {
@@ -133,10 +205,61 @@ try {
 catch {
     $summary.status = 'MONITOR_ERROR'
     $summary.error = $_.Exception.Message
+    if ($guard) {
+        $guard.Abort('MONITOR_ERROR')
+        # A failed job assignment cannot be followed by publishing a runner session.
+        if (!$guardAttached -and $proc -and !$proc.HasExited) { $proc.Kill($true) }
+    }
     throw
 }
 finally {
-    if ($null -ne $proc -and !$proc.HasExited) { $proc.WaitForExit() }
+    if ($guarded) {
+        $end = [ordered]@{
+            state='WALL_GUARD_START_FAILED'
+            deadline_ms=$WallLimitMilliseconds
+            termination_reserve_ms=$TerminationReserveMilliseconds
+            job_assigned=$guardAttached
+            suspend_admission_proven=$false
+            monitor_error=$summary.error
+            checkpoint_sha256=$guardCheckpointSha
+            root_exit_code=$summary.exit_code
+            native_result_availability='READ_SEPARATE_NATIVE_TERMINAL_IF_PRESENT'
+        }
+        if ($guard) {
+            try {
+                $guard.Finish()
+                $end.state = if ($guard.StopReason) { $guard.StopReason } else { 'JOB_ENDED' }
+                $end.termination_requested_ms = $guard.TerminationRequestedMilliseconds
+                $end.job_empty_ms = $guard.TreeEmptyMilliseconds
+                $end.job_ended_within_deadline = $null -ne $end.job_empty_ms -and $end.job_empty_ms -le $WallLimitMilliseconds
+                if (!$guard.StopReason -and !$end.job_ended_within_deadline) {
+                    $end.state = 'JOB_END_WITHIN_WALL_LIMIT_UNVERIFIED'
+                }
+                $end.observed_sleep_ms = $guard.ObservedSleepMilliseconds
+                $end.initial_ac_status = $guard.InitialAcStatus
+                $end.idle_sleep_requests_acquired = $true
+                $end.execution_request_acquired = $guard.ExecutionRequestAcquired
+                $end.execution_request_error = $guard.ExecutionRequestError
+                $end.native_error = $guard.NativeError
+                $end.elapsed_before_receipt_ms = $guard.ElapsedMilliseconds
+                if ($guard.StopReason -or !$end.job_ended_within_deadline) {
+                    $summary.status = $end.state
+                    $summary.exit_code = 124
+                }
+                Write-BPlusGuardReceipt (Join-Path $out 'wall_guard_terminal.json') $end
+                $summary.wall_guard_receipt_flushed_ms = $guard.ElapsedMilliseconds
+                $summary.wall_guard_receipt_within_deadline = $summary.wall_guard_receipt_flushed_ms -le $WallLimitMilliseconds
+                if (!$summary.wall_guard_receipt_within_deadline) {
+                    $summary.status = 'WALL_GUARD_RECEIPT_AFTER_DEADLINE'
+                    $summary.exit_code = 124
+                }
+            }
+            finally { $guard.Dispose() }
+            $summary.wall_guard_power_requests_released = $guard.PowerRequestsReleased
+        } else {
+            Write-BPlusGuardReceipt (Join-Path $out 'wall_guard_terminal.json') $end
+        }
+    } elseif ($null -ne $proc -and !$proc.HasExited) { $proc.WaitForExit() }
     [Environment]::SetEnvironmentVariable($measureKey, $priorMeasureValue, 'Process')
     $writer.Dispose()
     $summary.stop_utc = [DateTime]::UtcNow.ToString('o')
@@ -172,4 +295,4 @@ finally {
     }
     $summary | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'process_observation.json') -Encoding UTF8
 }
-exit $proc.ExitCode
+exit $summary.exit_code

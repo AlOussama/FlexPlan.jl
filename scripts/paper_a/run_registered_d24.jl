@@ -220,8 +220,10 @@ include("RunSeriesBPlusCore.jl")
 if abspath(PROGRAM_FILE) == @__FILE__
     if length(ARGS)==8 && ARGS[1]=="--bplus-core"
         run_bplus_core(ARGS[2:end]...)
+    elseif length(ARGS)==8 && ARGS[1]=="--t02"
+        run_bplus_core(ARGS[2:end]...;t02=true)
     else
-        length(ARGS)==7 || error("Usage: run_registered_d24.jl [--bplus-core] E_ROOT FREEZE FREEZE_SHA CASE_NATIVE_INPUTS NATIVE_CSV COST_BRIDGE POSITION")
+        length(ARGS)==7 || error("Usage: run_registered_d24.jl [--bplus-core|--t02] ROOT FREEZE FREEZE_SHA CASE_NATIVE_INPUTS NATIVE_CSV COST_BRIDGE POSITION")
         run_frozen_d24(ARGS...)
     end
 end

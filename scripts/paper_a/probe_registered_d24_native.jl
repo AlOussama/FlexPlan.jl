@@ -658,13 +658,19 @@ function lift_socwr_operating_quadratics!(out, model, strength_blocks)
 end
 
 function probe_d24_native!(built, output; case_sha256, optimizer=nothing, objective_divisor=1.0,
-                           allow_bplus_d=false, retain_interval_map=false)
+                           allow_bplus_d=false, retain_interval_map=false, t02_production=false)
     parent = realpath(dirname(abspath(output)))
     macro2 = get(built,:macro2_route,nothing)
-    drive_prefix = macro2!==nothing ? macro2_custody_prefix(parent) : allow_bplus_d ?
-        "D:/RESEARCHRESULTS/FLEXPLAN_UC_GSCR/M2A_S3_S4_BPLUS_669D01D_20261205/" : "E:/"
-    Sys.iswindows() && startswith(uppercase(replace(parent,'\\'=>'/')),drive_prefix) ||
-        error("Resolved native output parent is outside the authorized location")
+    Sys.iswindows() || error("Native evidence is bound to the local Windows evidence host")
+    if t02_production
+        macro2==:island_local_lift || error("T02 native evidence requires the island LOCAL lift")
+        RegisteredD24Evidence.t02_custody_directory(parent)
+    else
+        drive_prefix = macro2!==nothing ? macro2_custody_prefix(parent) : allow_bplus_d ?
+            "D:/RESEARCHRESULTS/FLEXPLAN_UC_GSCR/M2A_S3_S4_BPLUS_669D01D_20261205/" : "E:/"
+        startswith(uppercase(replace(parent,'\\'=>'/')),drive_prefix) ||
+            error("Resolved native output parent is outside the authorized location")
+    end
     diskstat(parent).available >= (macro2===nothing ? 1_000_000_000 : 8 * 2^30) ||
         error("Insufficient disk space for native evidence")
     out = joinpath(parent,basename(output))

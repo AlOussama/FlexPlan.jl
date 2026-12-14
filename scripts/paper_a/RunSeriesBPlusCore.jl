@@ -10,6 +10,7 @@ const BPLUS_LEGACY_ROOT = "E:/ResearchResults/FlexPlan_UC_GSCR/" * BPLUS_CORE_AC
 const BPLUS_NEW_ROOT = "D:/ResearchResults/FlexPlan_UC_GSCR/" * BPLUS_CORE_ACCOUNT
 const BPLUS_REDUCED_ROOT = "E:/ResearchResults/FlexPlan_UC_GSCR/M2A_S3_S4_BPLUS_REDUCED_20261211"
 const BPLUS_T02_POSITION = "P-Q70-D24-DCP-C-LOCAL-A2-PSD-EXACT_PSD"
+const BPLUS_T02_CASE_SHA = "89d9cab1a8005ba411edfa76ddd5149357caa9dc6ebe63d75001cd92f779c5d3"
 const BPLUS_CORE_TARGETS = Dict(
     BPLUS_T02_POSITION => ("C","LOCAL","mosek",1800),
     "P-Q70-D24-DCP-C-G0-A2-PSD-EXACT_PSD" => ("C","G0","mosek",1800),
@@ -149,13 +150,16 @@ function bplus_registration(path,digest,position)
     gate
 end
 
-function verify_bplus_execution_sources(gate)
+function verify_bplus_execution_sources(gate; t02=false)
     repo = normpath(joinpath(@__DIR__,"..",".."))
     readchomp(`git -C $repo rev-parse HEAD`)==gate["consumer_commit"] &&
         success(`git -C $repo diff --quiet HEAD --`) || error("B+ consumer source differs from T-FREEZE")
     required = ("run_registered_d24.jl","RunSeriesBPlusCore.jl","SeriesBPlusResultEvidence.jl",
         "Measure-SeriesBPlusRun.ps1","build_registered_d24.jl","probe_registered_d24_native.jl")
-    if bplus_powerflow(gate["candidate_id"])=="QCRM"
+    if t02
+        required = (required...,"RegisteredD24Evidence.jl","RegisteredOriginalCoordinates.jl","AP3Pipeline.jl",
+            "SeriesBPlusWallGuard.cs")
+    elseif bplus_powerflow(gate["candidate_id"])=="QCRM"
         required = (required...,"QCRMCurrentRows.jl")
     elseif bplus_week(gate["candidate_id"])
         required = (required...,"build_registered_wk08_dcp_c.jl","qualify_wk08_base_native.jl",
@@ -351,12 +355,74 @@ function bplus_t02_invocation(gate,position)
     gate["route"]=="island_local_lift" ||
         return (;macro2_route=nothing,native_c_coordinates=false)
     position==BPLUS_T02_POSITION &&
-        gate["source_case_sha256"]=="89d9cab1a8005ba411edfa76ddd5149357caa9dc6ebe63d75001cd92f779c5d3" ||
+        gate["source_case_sha256"]==BPLUS_T02_CASE_SHA ||
         error("The island LOCAL lift is bound to the exact T02 case")
     settings = gate["production_solver_settings"]
     settings["MSK_DPAR_INTPNT_CO_TOL_REL_GAP"]==1e-4 &&
         settings["MSK_IPAR_NUM_THREADS"]===1 || error("T02 requires its selected native gap and one thread")
     return (;macro2_route=:island_local_lift,native_c_coordinates=true)
+end
+
+function t02_registration(path,digest,position)
+    # The digest is issued with the separate S-GOV registration, not derived by the launcher.
+    position==BPLUS_T02_POSITION && native_sha(path)==digest ||
+        error("T02 requires the independently supplied registration digest")
+    gate=JSON.parsefile(path)
+    get(gate,"candidate_id",nothing)==position && get(gate,"source_case_sha256",nothing)==BPLUS_T02_CASE_SHA &&
+        get(gate,"route",nothing)=="island_local_lift" && get(gate,"status",nothing)=="READY_VERIFIED_REGISTERED" &&
+        get(gate,"solver_limit_s",nothing)===1800 && get(gate,"max_attempts",nothing)===1 ||
+        error("The exact single simplified T02 registration is required")
+    attempt_id=gate["attempt_id"]
+    attempt_id isa String && !isempty(strip(attempt_id)) && !(attempt_id in ("#002","002",position)) &&
+        !isempty(strip(gate["independent_reviewer"])) || error("T02 requires a distinct registered attempt and reviewer")
+    evidence=gate["evidence"]
+    function bound_record(name)
+        artifact=evidence[name]
+        bytes=read(realpath(artifact["path"]))
+        bytes2hex(sha256(bytes))==artifact["sha256"] || error("T02 admission evidence differs: $name")
+        return JSON.parse(String(bytes))
+    end
+    funding=bound_record("resource_grant")
+    waiver=bound_record("no_repeat_exception")
+    review=bound_record("independent_operational_review")
+    for record in (funding,waiver,review)
+        record["candidate_id"]==position && record["attempt_id"]==attempt_id &&
+            !isempty(strip(record["authority"])) || error("T02 admission evidence is not bound to this attempt")
+    end
+    funding["status"]=="GRANTED" && funding["resource_account"]==gate["resource_account"] &&
+        !isempty(strip(gate["resource_account"])) && funding["native_solver_limit_s"]===1800 &&
+        funding["covers_full_actual_elapsed_including_overrun"]===true ||
+        error("T02 requires separate funding of the actual elapsed time, including overrun")
+    waiver["status"]=="AUTHORIZED" && waiver["historical_attempt"]=="#002" &&
+        waiver["max_attempts"]===1 || error("T02 requires the explicit single-attempt #002 exception")
+    review["status"]=="READY" && review["authority"]==gate["independent_reviewer"] &&
+        review["consumer_commit"]==gate["consumer_commit"] &&
+        review["production_root"]==gate["production_root"] &&
+        review["source_file_hashes"]==gate["source_file_hashes"] &&
+        review["production_solver_settings"]==gate["production_solver_settings"] ||
+        error("T02 requires exact independent operational acceptance")
+    return gate
+end
+
+function t02_frozen_readback(gate)
+    archive=gate["frozen_native"]
+    gate["solver_library_sha256"]=="7d91d851fee843e387e5db4861739d3a13ead39df66d60b7411cb9520368bb3b" ||
+        error("Registered T02 differs from the frozen MOSEK binary")
+    native_sha(archive["task_path"])=="d0ee0889113904882d89ef23c9e5062e33453080d967d0b8e57dfe26d781004c" ||
+        error("Frozen T02 native task differs")
+    bytes=read(archive["readback_path"])
+    bytes2hex(sha256(bytes))=="d38c7ffd233eac98acbe0a83443135c5c73a2d5994d78e69860beeeae1ea325c" ||
+        error("Frozen T02 native readback differs")
+    frozen=JSON.parse(String(bytes))
+    for key in ("native_model_content_sha256","native_model_content_hash_scheme","column_map_sha256",
+                "solver_version","backend","objective_divisor","profile_sha256","source_case_sha256","source_hashes")
+        gate[key]==frozen[key] || error("Registered T02 differs from the frozen readback: $key")
+    end
+    baseline=frozen["native_settings"]
+    baseline["MSK_DPAR_OPTIMIZER_MAX_TIME"]==1800 && baseline["MSK_IPAR_NUM_THREADS"]===1 &&
+        gate["production_solver_settings"]==merge(baseline,Dict("MSK_DPAR_INTPNT_CO_TOL_REL_GAP"=>1e-4)) ||
+        error("T02 requires 1800 native seconds and the frozen profile with only its revised relative gap")
+    return frozen
 end
 
 function bplus_terminal_attribute(f)
@@ -367,10 +433,11 @@ function bplus_terminal_attribute(f)
     end
 end
 
-function run_bplus_core(root,registration,digest,case_path,inputs,bridge,position)
+function run_bplus_core(root,registration,digest,case_path,inputs,bridge,position; t02=false)
     started = time_ns()
-    gate = bplus_registration(registration,digest,position)
-    verify_bplus_execution_sources(gate)
+    gate = t02 ? t02_registration(registration,digest,position) : bplus_registration(registration,digest,position)
+    verify_bplus_execution_sources(gate;t02)
+    frozen = t02 ? t02_frozen_readback(gate) : nothing
     invocation = bplus_t02_invocation(gate,position)
     domain,target,backend,cap = BPLUS_CORE_TARGETS[position]
     integer = domain=="I"
@@ -389,7 +456,7 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
     threads==1 || error("B+ requires one solver thread")
     root = realpath(root)
     reduced = pf=="QCRM" || weekly
-    expected_root = reduced ? BPLUS_REDUCED_ROOT : BPLUS_NEW_ROOT
+    expected_root = t02 ? RegisteredD24Evidence.T02_PRODUCTION_ROOT : reduced ? BPLUS_REDUCED_ROOT : BPLUS_NEW_ROOT
     root==realpath(expected_root)==realpath(gate["production_root"]) &&
         startswith(uppercase(replace(root,'\\'=>'/')),reduced ? "E:/" : "D:/") ||
         error("wrong B+ custody root")
@@ -397,6 +464,11 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
     startswith(uppercase(replace(legacy_root,'\\'=>'/')),"E:/") ||
         error("wrong B+ historical custody root")
     custody_roots = [realpath(r) for r in (BPLUS_LEGACY_ROOT,BPLUS_NEW_ROOT,BPLUS_REDUCED_ROOT) if isdir(r)]
+    if t02
+        push!(custody_roots,root)
+        uppercase(replace(root,'\\'=>'/'))==uppercase(expected_root) ||
+            error("Dedicated T02 production root resolves elsewhere")
+    end
     length(unique(custody_roots))==length(custody_roots) || error("Duplicate B+ custody roots")
     if reduced
         previous = joinpath(realpath(BPLUS_NEW_ROOT),"BPLUS_CORE_ATTEMPTS","P-Q70-D24-LPACC-I-G1-A2-PSD")
@@ -415,15 +487,27 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
     # Keep one account-wide lock at the existing control location.
     lock=joinpath(legacy_root,"production_active")
     mkdir(lock)
+    t02_reserved=false
+    optimizer_called=false
     try
         ledger=realpath(mkpath(joinpath(root,"BPLUS_CORE_ATTEMPTS")))
         legacy_ledger=realpath(joinpath(legacy_root,"BPLUS_CORE_ATTEMPTS"))
         dirname(ledger)==root && dirname(legacy_ledger)==legacy_root ||
             error("B+ ledger is outside its custody root")
-        other_ledgers = [realpath(joinpath(r,"BPLUS_CORE_ATTEMPTS")) for r in custody_roots
-            if r!=legacy_root && isdir(joinpath(r,"BPLUS_CORE_ATTEMPTS"))]
-        all(dirname(l) in custody_roots for l in other_ledgers) || error("Unbound B+ custody ledger")
-        bplus_reservation_budget(legacy_ledger,other_ledgers,position,seconds,gate["prior_attempt_publications"])
+        attempt = joinpath(ledger,t02 ? "T02" : position)
+        attempt_id = t02 ? gate["attempt_id"] : position
+        if t02
+            mkdir(attempt)
+            t02_reserved=true
+            native_json(joinpath(attempt,"reservation_start.json"),Dict(
+                "candidate_id"=>position,"attempt_id"=>attempt_id,"resource_account"=>gate["resource_account"],
+                "registration_sha256"=>digest,"optimizer_called"=>false,"status"=>"RESERVED_PREOPTIMIZATION"))
+        else
+            other_ledgers = [realpath(joinpath(r,"BPLUS_CORE_ATTEMPTS")) for r in custody_roots
+                if r!=legacy_root && isdir(joinpath(r,"BPLUS_CORE_ATTEMPTS"))]
+            all(dirname(l) in custody_roots for l in other_ledgers) || error("Unbound B+ custody ledger")
+            bplus_reservation_budget(legacy_ledger,other_ledgers,position,seconds,gate["prior_attempt_publications"])
+        end
         # Build/attach before charging the new one-attempt production account.
         audit = mktempdir(root;prefix="BPLUS_PREFLIGHT_",cleanup=false)
         source_sha=gate["source_case_sha256"]
@@ -447,18 +531,23 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
             error("profile or data hashes differ from B+ independent registration")
         build_done = time_ns()
         build_end_utc = string(now(UTC))*"Z"
-        optimizer = JuMP.optimizer_with_attributes(backend=="mosek" ? MosekTools.Optimizer : Gurobi.Optimizer,settings...)
+        attach_settings = t02 ? frozen["native_settings"] : settings
+        optimizer = JuMP.optimizer_with_attributes(backend=="mosek" ? MosekTools.Optimizer : Gurobi.Optimizer,attach_settings...)
         objective_divisor = gate["objective_divisor"]
         (;model,receipt) = probe_d24_native!(built,joinpath(audit,"native");
-            case_sha256=source_sha,optimizer,objective_divisor,allow_bplus_d=!reduced)
+            case_sha256=source_sha,optimizer,objective_divisor,allow_bplus_d=!reduced,t02_production=t02)
+        expected_native = t02 ? frozen : gate
         for key in ("native_model_content_sha256","native_model_content_hash_scheme","column_map_sha256",
                     "solver_version","backend","native_settings","objective_divisor")
-            receipt[key]==gate[key] || error("fresh native B+ readback differs: $key")
+            receipt[key]==expected_native[key] || error("fresh native B+ readback differs: $key")
         end
         pattern = backend=="mosek" ? r"(?i)^mosek64[^/]*\.dll$" : r"(?i)^gurobi\d+\.dll$"
         libraries = unique(realpath(path) for path in Libdl.dllist() if isfile(path) && occursin(pattern,basename(path)))
         length(libraries)==1 && native_sha(only(libraries))==gate["solver_library_sha256"] ||
             error("B+ native solver library differs")
+        if t02
+            JuMP.set_optimizer_attribute(model,"MSK_DPAR_INTPNT_CO_TOL_REL_GAP",1e-4)
+        end
         all(JuMP.get_optimizer_attribute(model,key)==value for (key,value) in settings) ||
             error("B+ effective solver setting differs")
         if pf=="QCRM"
@@ -470,7 +559,6 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
         disk_presolve=check_bplus_disk(root,custody_roots)
         ram_presolve=weekly ? verify_wk08_runtime_resources(gate,disk_presolve,"planned_result_export_bytes") : nothing
         attach_done = time_ns()
-        attempt = joinpath(ledger,position)
         identity = Dict{String,Any}(key=>gate[key] for key in ("native_model_content_sha256","column_map_sha256",
             "profile_sha256","source_case_sha256","consumer_commit"))
         identity["registration_sha256"] = digest
@@ -500,22 +588,44 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
             attempt_info["host_free_ram_presolve_bytes"] = ram_presolve
             attempt_info["planned_result_export_bytes"] = gate["planned_result_export_bytes"]
         end
-        mkdir(attempt)
+        if t02
+            attempt_info["attempt_id"] = attempt_id
+            attempt_info["resource_account"] = gate["resource_account"]
+            attempt_info["effective_solver_settings"] = settings
+            iteration_parameter = "MSK_IPAR_INTPNT_MAX_ITERATIONS"
+            attempt_info["native_default_iteration_limit"] = Dict(
+                "parameter"=>iteration_parameter,
+                "value"=>JuMP.get_optimizer_attribute(model,iteration_parameter))
+            attempt_info["limit_kind"] = "NATIVE_OPTIMIZER_TIME"
+        else
+            mkdir(attempt)
+        end
         native_json(joinpath(attempt,"attempt.json"),attempt_info)
         native_json(joinpath(attempt,"position_spec.json"),merge(identity,Dict(
             "position_id"=>position,"target"=>target,"build_alpha"=>build_alpha,"integer"=>integer,
             "scenario"=>"nominal","scenario_delta_sha256"=>nothing,"source_hashes"=>built.source_hashes,
             "operator"=>"SERIES_V1","policy"=>"SERIES_PSD","objective_divisor"=>objective_divisor)))
+        if t02
+            entry=joinpath(attempt,"optimizer_entry.json")
+            native_json(entry*".pending",Dict(
+                "candidate_id"=>position,"attempt_id"=>attempt_id,"resource_account"=>gate["resource_account"],
+                "status"=>"ABOUT_TO_ENTER_OPTIMIZER","utc"=>string(now(UTC))*"Z"))
+            mv(entry*".pending",entry)
+        end
         optimizer_start=time_ns()
+        optimizer_wall_start=time()
         optimizer_start_utc = string(now(UTC))*"Z"
         solver_error=nothing
         try
+            optimizer_called=true
             JuMP.optimize!(model)
         catch e
             solver_error=sprint(showerror,e)
         finally
-            elapsed=(time_ns()-optimizer_start)/1e9
-            native_json(joinpath(attempt,"termination.json"),Dict(
+            monotonic_elapsed=(time_ns()-optimizer_start)/1e9
+            realtime_elapsed=time()-optimizer_wall_start
+            elapsed=t02 ? max(monotonic_elapsed,realtime_elapsed) : monotonic_elapsed
+            terminal=Dict(
                 "candidate_id"=>position,"optimizer_wall_s"=>elapsed,"cap_s"=>seconds,
                 "optimizer_start_utc"=>optimizer_start_utc,"optimizer_end_utc"=>string(now(UTC))*"Z",
                 "wall_overshoot_s"=>max(0.0,elapsed-seconds),"solver_error"=>solver_error,
@@ -523,14 +633,23 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
                 "primal_status"=>bplus_terminal_attribute(() -> string(JuMP.primal_status(model))),
                 "dual_status"=>bplus_terminal_attribute(() -> string(JuMP.dual_status(model))),
                 "native_result_count"=>bplus_terminal_attribute(() -> JuMP.result_count(model)),
-                "status"=>"PENDING_ORIGINAL_EVIDENCE_REVIEW"))
+                "status"=>"PENDING_ORIGINAL_EVIDENCE_REVIEW")
+            if t02
+                terminal["attempt_id"]=attempt_id
+                terminal["resource_account"]=gate["resource_account"]
+                terminal["limit_kind"]="NATIVE_OPTIMIZER_TIME"
+                terminal["optimizer_monotonic_elapsed_s"]=monotonic_elapsed
+                terminal["optimizer_realtime_elapsed_s"]=realtime_elapsed
+            end
+            native_json(joinpath(attempt,"termination.json"),terminal)
         end
         export_start=time_ns()
         try
-            SeriesBPlusResultEvidence.capture!(attempt,model;integer,attempt_id=position,
+            SeriesBPlusResultEvidence.capture!(attempt,model;integer,attempt_id,
                 route=gate["route"],objective_divisor,identity,labels=bplus_labels(built),jsonl_encoding,
                 native_c_coordinates=invocation.native_c_coordinates)
-            JuMP.has_values(model) && RegisteredD24Evidence.export_point!(attempt,built,position;allow_bplus_d=!reduced)
+            JuMP.has_values(model) && RegisteredD24Evidence.export_point!(attempt,built,attempt_id;
+                allow_bplus_d=!reduced,t02_production=t02)
         catch e
             native_json(joinpath(attempt,"export_failure.json"),Dict("error"=>sprint(showerror,e),
                 "evidence_status"=>"PARTIAL_EXPORT_PRESERVED"))
@@ -550,6 +669,15 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
         end
         check_bplus_disk(root,custody_roots)
         isnothing(solver_error) || error("B+ solver error, attempt retained: $solver_error")
+    catch e
+        if t02_reserved && !isfile(joinpath(attempt,"termination.json"))
+            native_json(joinpath(attempt,"execution_failure.json"),Dict(
+                "candidate_id"=>position,"attempt_id"=>attempt_id,"resource_account"=>gate["resource_account"],
+                "optimizer_called"=>optimizer_called,"native_result_count"=>nothing,
+                "status"=>(optimizer_called ? "TERMINAL_PERSISTENCE_FAILED" : "PRE_OPTIMIZATION_ABORT"),
+                "error"=>sprint(showerror,e)))
+        end
+        rethrow()
     finally
         rm(lock)
     end

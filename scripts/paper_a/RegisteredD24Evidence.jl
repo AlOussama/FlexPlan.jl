@@ -6,19 +6,40 @@ include("AP3Pipeline.jl")
 include("RegisteredOriginalCoordinates.jl")
 using .RegisteredOriginalCoordinates: original_coordinates
 
+const T02_PRODUCTION_ROOT = "D:/ResearchResults/FlexPlan_UC_GSCR/T02_OPERATIONAL_CLOSEOUT_20261214"
+
+function t02_custody_directory(directory)
+    root = realpath(T02_PRODUCTION_ROOT)
+    upper_path(path) = uppercase(replace(path,'\\'=>'/'))
+    resolved = realpath(directory)
+    upper_path(root)==upper_path(T02_PRODUCTION_ROOT) &&
+        startswith(upper_path(resolved),upper_path(root)*"/") ||
+        throw(ArgumentError("T02 output is outside the dedicated D: custody"))
+    return resolved
+end
+
 """Persist solver-returned original coordinates and cost components for replay.
 
 These are source records. Original feasibility and bound qualification belong
 to the independent reviewer. The caller supplies the admitted run directory.
 """
-function export_point!(directory, built, run_id; evaluate=JuMP.value, allow_bplus_d=false)
+function export_point!(directory, built, run_id; evaluate=JuMP.value, allow_bplus_d=false,
+                       t02_production=false)
     model = built.pm.model
     evaluate!==JuMP.value || JuMP.has_values(model) || throw(ArgumentError("no primal values to export"))
     root = realpath(directory)
     prefix = allow_bplus_d ?
         "D:/RESEARCHRESULTS/FLEXPLAN_UC_GSCR/M2A_S3_S4_BPLUS_669D01D_20261205/BPLUS_CORE_ATTEMPTS/" : "E:/"
-    startswith(uppercase(replace(root,'\\'=>'/')),prefix) ||
-        throw(ArgumentError("point records are outside the authorized location"))
+    if t02_production
+        get(built,:macro2_route,nothing)==:island_local_lift ||
+            throw(ArgumentError("T02 point export requires the island LOCAL lift"))
+        dirname(root)==joinpath(realpath(T02_PRODUCTION_ROOT),"BPLUS_CORE_ATTEMPTS") &&
+            basename(root)=="T02" || throw(ArgumentError("T02 point export requires the single attempt directory"))
+        t02_custody_directory(root)
+    else
+        startswith(uppercase(replace(root,'\\'=>'/')),prefix) ||
+            throw(ArgumentError("point records are outside the authorized location"))
+    end
     paths = Dict(name => joinpath(root,name)
         for name in ("full_primal.csv","variable_coordinates.csv","physical_point.json","cost.csv",
             "asset_plan.csv","operation_hour.csv","dispatch_summary.csv"))
