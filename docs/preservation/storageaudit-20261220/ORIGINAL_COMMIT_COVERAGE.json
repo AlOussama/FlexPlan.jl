@@ -1,0 +1,64 @@
+{
+  "scope": "Archival provenance only; no scientific acceptance or active-lineage authority; original commits not rewritten",
+  "local_store": "storageaudit:GIT_SHA_PRESERVATION_20261122_20261122T203756Z/restore_full_verified.git",
+  "raw_policy": "No large raw blobs uploaded. Missing original SHA coverage remains explicitly blocked.",
+  "repository": "AlOussama/FlexPlan.jl",
+  "records": [
+    {
+      "original_sha": "5da36a06a5f774f4b62d2bc04c7b46abc54760ca",
+      "original_tree": "3d3deb94434fa85cc21c6b6165b210ca887c7f3b",
+      "original_parents": [
+        "4d30f0ef4da05c192550965f3fcd4822d8210f85"
+      ],
+      "source_audit_group": "R10",
+      "ref": "refs/heads/preservation/storageaudit-20261220/5da36a06a5f774f4b62d2bc04c7b46abc54760ca",
+      "readback_sha": "5da36a06a5f774f4b62d2bc04c7b46abc54760ca",
+      "state": "REMOTE_REF_VERIFIED",
+      "excluded_large_blobs": []
+    },
+    {
+      "original_sha": "cebbfb83ea5c703e75f0e7c154cbcf9a7dec8930",
+      "original_tree": "abdd8c370ce3da0c33d5ea6caefc18fe9f12dad4",
+      "original_parents": [],
+      "source_audit_group": "R10",
+      "ref": null,
+      "readback_sha": null,
+      "state": "BLOCKED_LARGE_BLOBS",
+      "excluded_large_blobs": [
+        {
+          "sha": "9f7ebb6ba3f559dd86863ad7ed3cb0dc288bbb78",
+          "size": 2431213,
+          "path": "dev/assets/20230216_flexplan_seminar_energyville.pdf"
+        },
+        {
+          "sha": "9fed609ff611a1c84c4c1baac2fcc97f1ead938b",
+          "size": 1767557,
+          "path": "dev/assets/20230328_osmses2023_conference.pdf"
+        }
+      ]
+    },
+    {
+      "original_sha": "e3f55f184df5020824565a8d8c9e514814cc49c6",
+      "original_tree": "b945a5fd8520e82c2ea83a70c9a7cf31449e342c",
+      "original_parents": [
+        "cebbfb83ea5c703e75f0e7c154cbcf9a7dec8930"
+      ],
+      "source_audit_group": "R10",
+      "ref": null,
+      "readback_sha": null,
+      "state": "BLOCKED_LARGE_BLOBS",
+      "excluded_large_blobs": [
+        {
+          "sha": "9f7ebb6ba3f559dd86863ad7ed3cb0dc288bbb78",
+          "size": 2431213,
+          "path": "dev/assets/20230216_flexplan_seminar_energyville.pdf"
+        },
+        {
+          "sha": "9fed609ff611a1c84c4c1baac2fcc97f1ead938b",
+          "size": 1767557,
+          "path": "dev/assets/20230328_osmses2023_conference.pdf"
+        }
+      ]
+    }
+  ]
+}
