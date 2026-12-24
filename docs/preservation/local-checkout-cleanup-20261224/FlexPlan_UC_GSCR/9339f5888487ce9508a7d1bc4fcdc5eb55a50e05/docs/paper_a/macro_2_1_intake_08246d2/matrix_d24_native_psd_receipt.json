@@ -1,0 +1,118 @@
+{
+  "status": "PASS",
+  "method": "independent_exact_binary_rational_native_trace_readback",
+  "blocks": 24,
+  "positions": 16872,
+  "dimensions": {
+    "37": 24
+  },
+  "hour_to_bar": [
+    {
+      "hour": 1,
+      "bar": 1
+    },
+    {
+      "hour": 2,
+      "bar": 2
+    },
+    {
+      "hour": 3,
+      "bar": 3
+    },
+    {
+      "hour": 4,
+      "bar": 4
+    },
+    {
+      "hour": 5,
+      "bar": 5
+    },
+    {
+      "hour": 6,
+      "bar": 6
+    },
+    {
+      "hour": 7,
+      "bar": 7
+    },
+    {
+      "hour": 8,
+      "bar": 8
+    },
+    {
+      "hour": 9,
+      "bar": 9
+    },
+    {
+      "hour": 10,
+      "bar": 10
+    },
+    {
+      "hour": 11,
+      "bar": 11
+    },
+    {
+      "hour": 12,
+      "bar": 12
+    },
+    {
+      "hour": 13,
+      "bar": 13
+    },
+    {
+      "hour": 14,
+      "bar": 14
+    },
+    {
+      "hour": 15,
+      "bar": 15
+    },
+    {
+      "hour": 16,
+      "bar": 16
+    },
+    {
+      "hour": 17,
+      "bar": 17
+    },
+    {
+      "hour": 18,
+      "bar": 18
+    },
+    {
+      "hour": 19,
+      "bar": 19
+    },
+    {
+      "hour": 20,
+      "bar": 20
+    },
+    {
+      "hour": 21,
+      "bar": 21
+    },
+    {
+      "hour": 22,
+      "bar": 22
+    },
+    {
+      "hour": 23,
+      "bar": 23
+    },
+    {
+      "hour": 24,
+      "bar": 24
+    }
+  ],
+  "native_bar_triplets": 16872,
+  "exact_affine_scalar_terms": 9712,
+  "exact_nonzero_constants": 2064,
+  "exact_link_rows": 16872,
+  "symmetric_trace_offdiagonal_multiplier": 2,
+  "native_link_trace_weights": "+1_or_-1_exact",
+  "sqrt2_used": false,
+  "expected_psd_sha256": "b0b94b36c667189d4117fc1c98facc9a03ae5ca476ee23671deb54ed6d0e9caa",
+  "native_task_sha256": "401f4b616bbfd1303baadda08724b4f4140ce7915589c403cafee3f850dd3e0d",
+  "input_sha256": "03bdc328166d719e5be4da118c9611725bfd12561a4b0be7abff67490f88d2ac",
+  "verifier_sha256": "665cd3a76925fff0dbdb9530b74b8d15c50262cd96bae78745ce0f1860ad8579"
+}

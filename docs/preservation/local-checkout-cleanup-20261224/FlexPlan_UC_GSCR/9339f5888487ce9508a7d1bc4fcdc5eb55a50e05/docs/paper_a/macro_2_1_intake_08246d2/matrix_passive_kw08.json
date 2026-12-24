@@ -1,0 +1,70 @@
+{
+  "classification": "ARCHIVED_PASSIVE_B0_RECONSTRUCTION_FROM_EXPORTED_PRIMITIVES",
+  "case_path": "E:\\ResearchResults\\FlexPlan_UC_GSCR\\TECH_FULL37_KW08_RE70_STRENGTH_COMPARISON_20261118_01\\CASES\\G2\\case.json",
+  "case_sha256": "c154322ea868313405ac7be70c541ad87839bbb070ac2fa556f18c1d2547e2d5",
+  "baseMVA": 100.0,
+  "snapshots": 168,
+  "active_ac_branches": 52,
+  "active_dc_link_counts": [
+    43
+  ],
+  "retained_buses": 37,
+  "ac_islands": 7,
+  "max_abs_y_difference": 5.859285502108464e-14,
+  "max_abs_B0_difference": 5.684341886080802e-14,
+  "case_passive_domain_issues": [
+    "grounding_reference_unverified"
+  ],
+  "per_island": [
+    {
+      "island_first_bus": "AL1 0",
+      "bus_count": 25,
+      "minimum_B0_eigenvalue_pu": -27.06715550930104,
+      "series_quadratic_form_at_critical_mode_pu": 6.5915345959537675,
+      "shunt_quadratic_form_at_critical_mode_pu": -33.658690105254756
+    },
+    {
+      "island_first_bus": "DK2 0",
+      "bus_count": 4,
+      "minimum_B0_eigenvalue_pu": -8.396940154244216,
+      "series_quadratic_form_at_critical_mode_pu": 0.3748460401449365,
+      "shunt_quadratic_form_at_critical_mode_pu": -8.771786194389152
+    },
+    {
+      "island_first_bus": "EE6 0",
+      "bus_count": 3,
+      "minimum_B0_eigenvalue_pu": -2.441364284824053,
+      "series_quadratic_form_at_critical_mode_pu": 0.006005453139183797,
+      "shunt_quadratic_form_at_critical_mode_pu": -2.4473697379632364
+    },
+    {
+      "island_first_bus": "ES4 0",
+      "bus_count": 1,
+      "minimum_B0_eigenvalue_pu": -0.0,
+      "series_quadratic_form_at_critical_mode_pu": 0.0,
+      "shunt_quadratic_form_at_critical_mode_pu": 0.0
+    },
+    {
+      "island_first_bus": "GB0 0",
+      "bus_count": 1,
+      "minimum_B0_eigenvalue_pu": -0.0,
+      "series_quadratic_form_at_critical_mode_pu": 0.0,
+      "shunt_quadratic_form_at_critical_mode_pu": 0.0
+    },
+    {
+      "island_first_bus": "GB5 0",
+      "bus_count": 2,
+      "minimum_B0_eigenvalue_pu": -0.5232693475496122,
+      "series_quadratic_form_at_critical_mode_pu": 0.0,
+      "shunt_quadratic_form_at_critical_mode_pu": -0.5232693475496124
+    },
+    {
+      "island_first_bus": "IT3 0",
+      "bus_count": 1,
+      "minimum_B0_eigenvalue_pu": -0.0,
+      "series_quadratic_form_at_critical_mode_pu": 0.0,
+      "shunt_quadratic_form_at_critical_mode_pu": 0.0
+    }
+  ],
+  "source_and_state_scope": "B0 only. Actual source plant parameters and B/S/M state, cost and UC evidence are outside this receipt."
+}

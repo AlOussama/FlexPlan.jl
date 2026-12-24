@@ -1,0 +1,10 @@
+[
+  {
+    "original_workstream": "FlexPlan_A36_B1_OPT_RUN",
+    "original_relative_path": "record_publication.py",
+    "archived_relative_path": "scripts/archive/l_clean_02_20261025/FlexPlan_A36_B1_OPT_RUN/record_publication.py",
+    "sha256": "71b143063fc3ca0454b78cbdf4f2c69ad3751e22434cc33411aeabd16ed67688",
+    "bytes": 2705,
+    "status": "ORIGINAL_BYTES_ARCHIVED_NOT_INTEGRATED_OR_EXECUTED"
+  }
+]

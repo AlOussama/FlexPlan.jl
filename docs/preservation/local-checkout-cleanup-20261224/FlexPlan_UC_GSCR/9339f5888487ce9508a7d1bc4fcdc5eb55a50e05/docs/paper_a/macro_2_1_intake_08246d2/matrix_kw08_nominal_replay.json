@@ -1,0 +1,21 @@
+{
+  "case_sha256": "c154322ea868313405ac7be70c541ad87839bbb070ac2fa556f18c1d2547e2d5",
+  "existing_independent_cost_replay_sha256": "863e13167af7171ad0a6be3d931390c0ccd64258bbaf5b7d159f8101424fd607",
+  "checks": {
+    "thermal_uc_rate_asset_hours": 18312,
+    "storage_efficiency_asset_hours": 20328,
+    "SYN_source_asset_hours": 30072,
+    "GFM_source_asset_hours": 6216
+  },
+  "max_source_stamp_abs_error": 0.0,
+  "observed_battery_gfm_capex_multipliers": [
+    1.2
+  ],
+  "staging_variant_hours": 8760,
+  "staging_metadata_operation_factor": 10.428571428571429,
+  "historical_replayed_operation_factor": 52.142857142857146,
+  "physical_grounding_issue": [
+    "grounding_reference_unverified"
+  ],
+  "scope": "Actual archived staging input and previously qualified cost point only."
+}

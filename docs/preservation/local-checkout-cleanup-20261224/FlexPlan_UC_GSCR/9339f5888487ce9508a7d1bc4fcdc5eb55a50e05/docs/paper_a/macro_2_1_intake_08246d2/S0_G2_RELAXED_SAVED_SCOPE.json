@@ -1,0 +1,10 @@
+{
+  "status": "SCOPED_SAVED_AFFINE_DIAGNOSTIC",
+  "case_sha256": "c154322ea868313405ac7be70c541ad87839bbb070ac2fa556f18c1d2547e2d5",
+  "saved_state_sha256": "44e9e8f0fc3aa8f5b238a264a2a136abd7cac7b9fad1a8f81beca570c125caf2",
+  "archived_M_alpha_1_max_abs_error_pu": 9.094947017729282e-13,
+  "saved_hours": 168,
+  "scope": "system-hour, archived affine B/p; no original asset reassembly or point acceptance",
+  "spectral_relative_tolerance": 1e-08,
+  "row_absolute_tolerance_pu": 1e-07
+}
