@@ -142,7 +142,7 @@ function mosek_c_results(backend,result,primal_status,dual_status)
         arrays["barsj"] = [mosek_result_array(() -> Mosek.getbarsj(task,which,j)) for j in bars]
     end
     return (;availability="CHECK_INDIVIDUAL_ARRAYS",index_base=1,
-        solution_type=string(which),bar_encoding="MOSEK_LOWER_TRIANGLE_COLUMN_MAJOR",arrays)
+        solution_type=Mosek.tostr(which),bar_encoding="MOSEK_LOWER_TRIANGLE_COLUMN_MAJOR",arrays)
 end
 
 function native_constraint_results(io,backend,result,dual_status)
@@ -335,7 +335,7 @@ function gzip_result_identity(path)
 end
 
 function capture!(directory,model;integer,attempt_id,route,objective_divisor,identity,labels=Dict(),
-                  jsonl_encoding="jsonl",native_c_coordinates=false)
+                  jsonl_encoding="jsonl",native_c_coordinates=false,transformed_rows=false)
     jsonl_encoding in ("jsonl","jsonl+gzip") || error("Unknown B+ result stream encoding")
     compressed = jsonl_encoding=="jsonl+gzip"
     backend = JuMP.unsafe_backend(model)
@@ -360,7 +360,8 @@ function capture!(directory,model;integer,attempt_id,route,objective_divisor,ide
     suffix = compressed ? ".jsonl.gz" : ".jsonl"
     dual_path = joinpath(directory,"native_constraint_dual"*suffix)
     primal_path = joinpath(directory,"jump_variable_primal"*suffix)
-    original_path = joinpath(directory,"original_constraint_result"*suffix)
+    row_stream = transformed_rows ? "transformed_constraint_result" : "original_constraint_result"
+    original_path = joinpath(directory,row_stream*suffix)
     path = joinpath(directory,"result_availability.json")
     coordinate_path = joinpath(directory,"native_constraint_coordinates"*suffix)
     any(ispath,(dual_path,primal_path,original_path,path,coordinate_path)) && error("result evidence already exists")
@@ -415,7 +416,7 @@ function capture!(directory,model;integer,attempt_id,route,objective_divisor,ide
     end
     if compressed
         streams = ("native_constraint_dual"=>dual_path,"jump_variable_primal"=>primal_path,
-            "original_constraint_result"=>original_path)
+            row_stream=>original_path)
         summary["result_streams"] = Dict(name=>gzip_result_identity(file) for (name,file) in streams)
     else
         for data_path in (dual_path,primal_path,original_path)

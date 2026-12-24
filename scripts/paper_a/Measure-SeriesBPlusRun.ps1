@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [Parameter(Mandatory)][string[]]$JuliaArguments,
     [int]$WallLimitMilliseconds,
-    [int]$TerminationReserveMilliseconds
+    [int]$TerminationReserveMilliseconds,
+    [long]$RegisteredFreeBytes
 )
 
 $ErrorActionPreference = 'Stop'
@@ -57,14 +58,22 @@ $accounts = @(
     'E:\ResearchResults\FlexPlan_UC_GSCR\M2A_S3_S4_BPLUS_REDUCED_20261211\'
 )
 $t02Root = 'D:\ResearchResults\FlexPlan_UC_GSCR\T02_OPERATIONAL_CLOSEOUT_20261214\'
-$accounts += $t02Root
+$r1aRoots = @(
+    'D:\ResearchResults\FlexPlan_UC_GSCR\T02_R1A_PRODUCTION\',
+    'E:\ResearchResults\FlexPlan_UC_GSCR\T02_R1A_PRODUCTION\',
+    'D:\ResearchResults\FlexPlan_UC_GSCR\T02_R1B_PRODUCTION\',
+    'E:\ResearchResults\FlexPlan_UC_GSCR\T02_R1B_PRODUCTION\'
+)
+$accounts += @($t02Root) + $r1aRoots
 if (!($accounts | Where-Object { $out.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) })) {
     throw 'Output is outside the authorized B+ custody roots'
 }
 $drive = [IO.Path]::GetPathRoot($out)[0]
 $t02Output = $out.StartsWith($t02Root, [StringComparison]::OrdinalIgnoreCase)
-$minimumFree = if ($t02Output) { 32GB } else { 8GB }
-$freeBytes = if ($guarded -or $t02Output) { [IO.DriveInfo]::new([string]$drive).AvailableFreeSpace } else {
+$r1aOutput = [bool]($r1aRoots | Where-Object { $out.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) })
+if ($r1aOutput -and $RegisteredFreeBytes -le 0) { throw 'R1A requires the registered free-space amount' }
+$minimumFree = if ($r1aOutput) { $RegisteredFreeBytes } elseif ($t02Output) { 32GB } else { 8GB }
+$freeBytes = if ($guarded -or $t02Output -or $r1aOutput) { [IO.DriveInfo]::new([string]$drive).AvailableFreeSpace } else {
     (Get-Volume -DriveLetter $drive).SizeRemaining
 }
 if ($freeBytes -lt $minimumFree) {
@@ -160,6 +169,9 @@ try {
         root_pid=$proc.Id
         observer_pid=$PID
         start_utc=$summary.start_utc
+    }
+    if ($r1aOutput) {
+        $session.registered_free_bytes = $RegisteredFreeBytes
     }
     if ($guarded) {
         $session.wall_guard_checkpoint_sha256 = $guardCheckpointSha

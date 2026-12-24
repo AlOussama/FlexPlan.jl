@@ -489,13 +489,14 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
     mkdir(lock)
     t02_reserved=false
     optimizer_called=false
+    attempt=nothing
+    attempt_id=t02 ? gate["attempt_id"] : position
     try
         ledger=realpath(mkpath(joinpath(root,"BPLUS_CORE_ATTEMPTS")))
         legacy_ledger=realpath(joinpath(legacy_root,"BPLUS_CORE_ATTEMPTS"))
         dirname(ledger)==root && dirname(legacy_ledger)==legacy_root ||
             error("B+ ledger is outside its custody root")
         attempt = joinpath(ledger,t02 ? "T02" : position)
-        attempt_id = t02 ? gate["attempt_id"] : position
         if t02
             mkdir(attempt)
             t02_reserved=true
