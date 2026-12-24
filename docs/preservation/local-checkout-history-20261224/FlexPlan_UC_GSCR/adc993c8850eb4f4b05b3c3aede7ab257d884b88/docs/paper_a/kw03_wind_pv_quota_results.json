@@ -1,0 +1,839 @@
+{
+  "case_sha256": "e0f701dfaec2daf5e18170663640fc8ec4893fa5b887fec3aa8ed01f8f646ea2",
+  "hours": 168,
+  "weekly_load_MWh": 74238587.90862153,
+  "annualization_factor": 52,
+  "dispatch_MWh_columns": [
+    "generation",
+    "charge",
+    "discharge"
+  ],
+  "runs": {
+    "baseline_with_gscr": {
+      "quota_pct": null,
+      "gscr": true,
+      "status": "OPTIMAL",
+      "primal_status": "FEASIBLE_POINT",
+      "result_count": 1,
+      "solve_time_s": 239.2279999256134,
+      "best_bound_EUR2025": 100571238371.7198,
+      "receipt_sha256": "1ffed3034c603de79adfe2c9199cf406ad70fc3a59911280d3227989a16ffdae",
+      "objective_EUR2025": 100576540151.54424,
+      "capex_EUR2025": 2491605060.703006,
+      "weekly_opex_EUR2025": 1886248751.7469897,
+      "reported_relative_gap": 5.2713881551740475e-05,
+      "wind_pv_share_pct": 15.192011239224737,
+      "wind_pv_MWh": 11278334.618919522,
+      "expansion_MW": {
+        "CCGT": 18295.2,
+        "battery": 2075.0
+      },
+      "dispatch_MWh": {
+        "BESS-GFM": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "CCGT": [
+          26954181.793515086,
+          0.0,
+          0.0
+        ],
+        "OCGT": [
+          848.6999999999997,
+          0.0,
+          0.0
+        ],
+        "PHS": [
+          0.0,
+          1715981.5883650985,
+          1286986.1912738206
+        ],
+        "battery": [
+          0.0,
+          46154.46136725721,
+          44308.28291256669
+        ],
+        "biomass": [
+          2785838.0148840277,
+          0.0,
+          0.0
+        ],
+        "coal": [
+          4732838.166256885,
+          0.0,
+          0.0
+        ],
+        "geothermal": [
+          9912.0,
+          0.0,
+          0.0
+        ],
+        "hydro": [
+          0.0,
+          0.0,
+          5673864.966284435
+        ],
+        "lignite": [
+          6475951.103560239,
+          0.0,
+          0.0
+        ],
+        "nuclear": [
+          13905880.800000003,
+          0.0,
+          0.0
+        ],
+        "offwind-ac": [
+          776857.4876593241,
+          0.0,
+          0.0
+        ],
+        "offwind-dc": [
+          1409235.5188999171,
+          0.0,
+          0.0
+        ],
+        "oil": [
+          1695.4500641766465,
+          0.0,
+          0.0
+        ],
+        "onwind": [
+          8021608.962253842,
+          0.0,
+          0.0
+        ],
+        "ror": [
+          2850083.870683495,
+          0.0,
+          0.0
+        ],
+        "solar": [
+          1070632.6501064396,
+          0.0,
+          0.0
+        ]
+      },
+      "max_system_balance_residual_MW": 0.0,
+      "minimum_gscr_slack_pu": null,
+      "negative_gscr_rows": null,
+      "warm_start": null
+    },
+    "baseline_without_gscr": {
+      "quota_pct": null,
+      "gscr": false,
+      "status": "OPTIMAL",
+      "primal_status": "FEASIBLE_POINT",
+      "result_count": 1,
+      "solve_time_s": 271.00800013542175,
+      "best_bound_EUR2025": 100528508333.12941,
+      "receipt_sha256": "bdbc9d0b6342981de1bb9b532d64b8a7ef94eb152f73c943fbd35c6fbd16a984",
+      "objective_EUR2025": 100529962910.78252,
+      "capex_EUR2025": 2462177863.145975,
+      "weekly_opex_EUR2025": 1885918943.2238333,
+      "reported_relative_gap": 1.4469095690382237e-05,
+      "wind_pv_share_pct": 15.192177081028607,
+      "wind_pv_MWh": 11278457.737532875,
+      "expansion_MW": {
+        "CCGT": 18219.138095238093,
+        "battery": 1750.0
+      },
+      "dispatch_MWh": {
+        "BESS-GFM": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "CCGT": [
+          26947161.54608176,
+          0.0,
+          0.0
+        ],
+        "OCGT": [
+          848.6999999999997,
+          0.0,
+          0.0
+        ],
+        "PHS": [
+          0.0,
+          1689389.2477942482,
+          1267041.935845687
+        ],
+        "battery": [
+          0.0,
+          41497.143919693386,
+          39837.25816290569
+        ],
+        "biomass": [
+          2785838.0148840193,
+          0.0,
+          0.0
+        ],
+        "coal": [
+          4732789.736256884,
+          0.0,
+          0.0
+        ],
+        "geothermal": [
+          9912.0,
+          0.0,
+          0.0
+        ],
+        "hydro": [
+          0.0,
+          0.0,
+          5673864.966284385
+        ],
+        "lignite": [
+          6476197.915840604,
+          0.0,
+          0.0
+        ],
+        "nuclear": [
+          13905880.799999999,
+          0.0,
+          0.0
+        ],
+        "offwind-ac": [
+          776878.206317717,
+          0.0,
+          0.0
+        ],
+        "offwind-dc": [
+          1409235.51889991,
+          0.0,
+          0.0
+        ],
+        "oil": [
+          1545.106552998239,
+          0.0,
+          0.0
+        ],
+        "onwind": [
+          8021677.02201725,
+          0.0,
+          0.0
+        ],
+        "ror": [
+          2850098.582893608,
+          0.0,
+          0.0
+        ],
+        "solar": [
+          1070666.9902979976,
+          0.0,
+          0.0
+        ]
+      },
+      "max_system_balance_residual_MW": 2.6368070393800735e-08,
+      "minimum_gscr_slack_pu": null,
+      "negative_gscr_rows": null,
+      "warm_start": null
+    },
+    "50_with_gscr": {
+      "quota_pct": 50,
+      "gscr": true,
+      "status": "TIME_LIMIT",
+      "primal_status": "FEASIBLE_POINT",
+      "result_count": 10,
+      "solve_time_s": 1251.4809999465942,
+      "best_bound_EUR2025": 107604171453.3161,
+      "receipt_sha256": "29db2352558d82eb0aab3cef0ad327918c4d9b57811a764d1485955f3068434c",
+      "objective_EUR2025": 109427565907.581,
+      "capex_EUR2025": 70564095355.5034,
+      "weekly_opex_EUR2025": 747374433.6938034,
+      "reported_relative_gap": 0.01666302671673126,
+      "wind_pv_share_pct": 50.000000000000064,
+      "wind_pv_MWh": 37119293.95431081,
+      "expansion_MW": {
+        "BESS-GFM": 3100.0,
+        "CCGT": 2045.0,
+        "OCGT": 5100.0,
+        "battery": 875.0,
+        "onwind": 576260.8497362636,
+        "solar": 3926.8959893589813
+      },
+      "dispatch_MWh": {
+        "BESS-GFM": [
+          0.0,
+          144004.90452301095,
+          138244.70834246807
+        ],
+        "CCGT": [
+          5040929.716309531,
+          0.0,
+          0.0
+        ],
+        "OCGT": [
+          79912.65789681379,
+          0.0,
+          0.0
+        ],
+        "PHS": [
+          0.0,
+          2164912.396921538,
+          1623684.297899915
+        ],
+        "battery": [
+          0.0,
+          27879.293228805273,
+          26764.121499635796
+        ],
+        "biomass": [
+          2339405.1616861373,
+          0.0,
+          0.0
+        ],
+        "coal": [
+          4024358.9467713153,
+          0.0,
+          0.0
+        ],
+        "geothermal": [
+          8130.500093176823,
+          0.0,
+          0.0
+        ],
+        "hydro": [
+          0.0,
+          0.0,
+          5672995.113796187
+        ],
+        "lignite": [
+          5664534.222314474,
+          0.0,
+          0.0
+        ],
+        "nuclear": [
+          12093312.970580824,
+          0.0,
+          0.0
+        ],
+        "offwind-ac": [
+          730089.9315359163,
+          0.0,
+          0.0
+        ],
+        "offwind-dc": [
+          1362480.1850030564,
+          0.0,
+          0.0
+        ],
+        "oil": [
+          383.3614881269893,
+          0.0,
+          0.0
+        ],
+        "onwind": [
+          33979511.88381903,
+          0.0,
+          0.0
+        ],
+        "ror": [
+          2743434.7678382695,
+          0.0,
+          0.0
+        ],
+        "solar": [
+          1047211.9539528078,
+          0.0,
+          0.0
+        ]
+      },
+      "max_system_balance_residual_MW": 0.00020114798098802567,
+      "minimum_gscr_slack_pu": -5.103686362417648e-10,
+      "negative_gscr_rows": 0,
+      "warm_start": null,
+      "strongest_bound_EUR2025": 107659186850.44153,
+      "strongest_bound_receipt_sha256": "b4d3513f20ffe35a19298377dd4bcd697ac5edb1e21ca46bd06b098ac09f6c85"
+    },
+    "50_without_gscr": {
+      "quota_pct": 50,
+      "gscr": false,
+      "status": "OPTIMAL",
+      "primal_status": "FEASIBLE_POINT",
+      "result_count": 2,
+      "solve_time_s": 98.88899993896484,
+      "best_bound_EUR2025": 104089582395.23807,
+      "receipt_sha256": "bc897ad4b7d3cc17820dc3c483df6533ab8ef940dfadd31ae6731f72bccaefa4",
+      "objective_EUR2025": 104524911391.28609,
+      "capex_EUR2025": 64982842780.76414,
+      "weekly_opex_EUR2025": 760424396.3561792,
+      "reported_relative_gap": 0.004164834872888603,
+      "wind_pv_share_pct": 50.00000000000007,
+      "wind_pv_MWh": 37119293.95431082,
+      "expansion_MW": {
+        "CCGT": 2658.5,
+        "battery": 4400.0,
+        "onwind": 531769.2682207852,
+        "solar": 4453.623602832722
+      },
+      "dispatch_MWh": {
+        "BESS-GFM": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "CCGT": [
+          5596934.1788238445,
+          0.0,
+          0.0
+        ],
+        "OCGT": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "PHS": [
+          0.0,
+          1977215.7023368722,
+          1482911.7767526496
+        ],
+        "battery": [
+          0.0,
+          263003.91904574854,
+          252483.7622839191
+        ],
+        "biomass": [
+          2284257.9543126244,
+          0.0,
+          0.0
+        ],
+        "coal": [
+          3835751.4318767004,
+          0.0,
+          0.0
+        ],
+        "geothermal": [
+          7906.0,
+          0.0,
+          0.0
+        ],
+        "hydro": [
+          0.0,
+          0.0,
+          5670296.421619539
+        ],
+        "lignite": [
+          5745409.13111546,
+          0.0,
+          0.0
+        ],
+        "nuclear": [
+          11832582.050791267,
+          0.0,
+          0.0
+        ],
+        "offwind-ac": [
+          714912.7860851024,
+          0.0,
+          0.0
+        ],
+        "offwind-dc": [
+          1321399.0975774275,
+          0.0,
+          0.0
+        ],
+        "oil": [
+          31.31836940704855,
+          0.0,
+          0.0
+        ],
+        "onwind": [
+          33946456.11504791,
+          0.0,
+          0.0
+        ],
+        "ror": [
+          2650949.5497478065,
+          0.0,
+          0.0
+        ],
+        "solar": [
+          1136525.9556003776,
+          0.0,
+          0.0
+        ]
+      },
+      "max_system_balance_residual_MW": 3.702007234096527e-08,
+      "minimum_gscr_slack_pu": -892.7470504113555,
+      "negative_gscr_rows": 2881,
+      "warm_start": null
+    },
+    "60_with_gscr": {
+      "quota_pct": 60,
+      "gscr": true,
+      "status": "TIME_LIMIT",
+      "primal_status": "FEASIBLE_POINT",
+      "result_count": 10,
+      "solve_time_s": 3000.468999862671,
+      "best_bound_EUR2025": 126103811548.81166,
+      "receipt_sha256": "cfeeb28e67a1ad94ad796d03c884c483f6ca21cff5836824e1f28902f642e5fb",
+      "objective_EUR2025": 131511226429.51395,
+      "capex_EUR2025": 103341162415.40582,
+      "weekly_opex_EUR2025": 541732000.2713017,
+      "reported_relative_gap": 0.04111751542063595,
+      "wind_pv_share_pct": 60.000000000000654,
+      "wind_pv_MWh": 44543152.7451734,
+      "expansion_MW": {
+        "BESS-GFM": 6850.0,
+        "CCGT": 818.0,
+        "OCGT": 15600.0,
+        "battery": 3750.0,
+        "onwind": 814039.5486293345,
+        "solar": 82340.70255986815
+      },
+      "dispatch_MWh": {
+        "BESS-GFM": [
+          0.0,
+          311667.72124500654,
+          299201.0123952056
+        ],
+        "CCGT": [
+          2347955.9436980016,
+          0.0,
+          0.0
+        ],
+        "OCGT": [
+          294659.8074499451,
+          0.0,
+          0.0
+        ],
+        "PHS": [
+          0.0,
+          2506663.8994904347,
+          1879997.9246178153
+        ],
+        "battery": [
+          0.0,
+          89798.68327349989,
+          86206.73594255978
+        ],
+        "biomass": [
+          2206425.5929913744,
+          0.0,
+          0.0
+        ],
+        "coal": [
+          3533579.550159811,
+          0.0,
+          0.0
+        ],
+        "geothermal": [
+          6077.0,
+          0.0,
+          0.0
+        ],
+        "hydro": [
+          0.0,
+          0.0,
+          5010622.6827516025
+        ],
+        "lignite": [
+          3739251.9133634423,
+          0.0,
+          0.0
+        ],
+        "nuclear": [
+          10548755.961171195,
+          0.0,
+          0.0
+        ],
+        "offwind-ac": [
+          674103.3803677099,
+          0.0,
+          0.0
+        ],
+        "offwind-dc": [
+          1319236.728629451,
+          0.0,
+          0.0
+        ],
+        "oil": [
+          495.6510449759199,
+          0.0,
+          0.0
+        ],
+        "onwind": [
+          40928267.68961071,
+          0.0,
+          0.0
+        ],
+        "ror": [
+          2650335.6918711998,
+          0.0,
+          0.0
+        ],
+        "solar": [
+          1621544.9465655307,
+          0.0,
+          0.0
+        ]
+      },
+      "max_system_balance_residual_MW": 2.444721758365631e-08,
+      "minimum_gscr_slack_pu": -9.691802915767767e-12,
+      "negative_gscr_rows": 0,
+      "warm_start": {
+        "branch": "with_gscr",
+        "source": "original_KW03_with_gscr",
+        "expansion_sha256": "dd2bbfd948631071997d6ccba87b3db2c9b18d02d4f7cc6e038434d9b6dfb628",
+        "dispatch_sha256": "614b8e46e76846622f3640bb5a6951497719e5b2f8dcc4ab03760c22b99d9209",
+        "repair_status": "OPTIMAL",
+        "repair_feasible": true,
+        "repair_wind_pv_MWh": 44543152.74517271
+      }
+    },
+    "60_without_gscr": {
+      "quota_pct": 60,
+      "gscr": false,
+      "status": "OPTIMAL",
+      "primal_status": "FEASIBLE_POINT",
+      "result_count": 2,
+      "solve_time_s": 148.08799982070923,
+      "best_bound_EUR2025": 118617766033.15009,
+      "receipt_sha256": "c828718128f5a13da25382bcebd0518f071fecb263649ac9c2b30ed12d112738",
+      "objective_EUR2025": 118621636387.0434,
+      "capex_EUR2025": 89455687212.7744,
+      "weekly_opex_EUR2025": 560883637.9667032,
+      "reported_relative_gap": 3.2627722995509874e-05,
+      "wind_pv_share_pct": 60.00000000000049,
+      "wind_pv_MWh": 44543152.74517328,
+      "expansion_MW": {
+        "CCGT": 1636.0,
+        "battery": 18000.0,
+        "onwind": 726727.2410783705,
+        "solar": 10651.37485094686
+      },
+      "dispatch_MWh": {
+        "BESS-GFM": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "CCGT": [
+          2736909.4057329465,
+          0.0,
+          0.0
+        ],
+        "OCGT": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "PHS": [
+          0.0,
+          3070441.31011174,
+          2302830.982583796
+        ],
+        "battery": [
+          0.0,
+          1102829.126216321,
+          1058715.961167669
+        ],
+        "biomass": [
+          2126645.173641552,
+          0.0,
+          0.0
+        ],
+        "coal": [
+          3655776.36116081,
+          0.0,
+          0.0
+        ],
+        "geothermal": [
+          7080.0,
+          0.0,
+          0.0
+        ],
+        "hydro": [
+          0.0,
+          0.0,
+          4818842.655957209
+        ],
+        "lignite": [
+          4675761.851988798,
+          0.0,
+          0.0
+        ],
+        "nuclear": [
+          10154761.751851935,
+          0.0,
+          0.0
+        ],
+        "offwind-ac": [
+          685886.999728075,
+          0.0,
+          0.0
+        ],
+        "offwind-dc": [
+          1307290.0352920878,
+          0.0,
+          0.0
+        ],
+        "oil": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "onwind": [
+          41332183.11145282,
+          0.0,
+          0.0
+        ],
+        "ror": [
+          2331381.4556916137,
+          0.0,
+          0.0
+        ],
+        "solar": [
+          1217792.5987003,
+          0.0,
+          0.0
+        ]
+      },
+      "max_system_balance_residual_MW": 2.380693331360817e-08,
+      "minimum_gscr_slack_pu": -993.365807877497,
+      "negative_gscr_rows": 3492,
+      "warm_start": {
+        "branch": "without_gscr",
+        "source": "original_KW03_with_gscr",
+        "expansion_sha256": "dd2bbfd948631071997d6ccba87b3db2c9b18d02d4f7cc6e038434d9b6dfb628",
+        "dispatch_sha256": "614b8e46e76846622f3640bb5a6951497719e5b2f8dcc4ab03760c22b99d9209",
+        "repair_status": "OPTIMAL",
+        "repair_feasible": true,
+        "repair_wind_pv_MWh": 47346770.44133716
+      }
+    },
+    "70_with_gscr": {
+      "quota_pct": 70,
+      "gscr": true,
+      "status": "TIME_LIMIT",
+      "primal_status": "NO_SOLUTION",
+      "result_count": 0,
+      "solve_time_s": 3000.1299998760223,
+      "best_bound_EUR2025": 154337117089.40524,
+      "receipt_sha256": "8f8258fafcec2e02fe826cc4283924e54b679023a71ee29c069ce51480b8a9d9"
+    },
+    "70_without_gscr": {
+      "quota_pct": 70,
+      "gscr": false,
+      "status": "OPTIMAL",
+      "primal_status": "FEASIBLE_POINT",
+      "result_count": 1,
+      "solve_time_s": 1894.74799990654,
+      "best_bound_EUR2025": 140707052017.23987,
+      "receipt_sha256": "917d6d1ac6553ea7dd34b9a0cd85d11d2b5c1d326ecb432e8184a0afff28c6f6",
+      "objective_EUR2025": 140724172097.15506,
+      "capex_EUR2025": 121497619005.06378,
+      "weekly_opex_EUR2025": 369741405.6171355,
+      "reported_relative_gap": 0.00012165699509940665,
+      "wind_pv_share_pct": 70.0000000000003,
+      "wind_pv_MWh": 51967011.5360353,
+      "expansion_MW": {
+        "battery": 37550.0,
+        "onwind": 950442.6358218653,
+        "solar": 111264.39339325667
+      },
+      "dispatch_MWh": {
+        "BESS-GFM": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "CCGT": [
+          782868.0931150625,
+          0.0,
+          0.0
+        ],
+        "OCGT": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "PHS": [
+          0.0,
+          3069284.0867903423,
+          2301963.0650927797
+        ],
+        "battery": [
+          0.0,
+          2938232.674200995,
+          2820703.3672329513
+        ],
+        "biomass": [
+          1940510.187506828,
+          0.0,
+          0.0
+        ],
+        "coal": [
+          2987384.515385327,
+          0.0,
+          0.0
+        ],
+        "geothermal": [
+          4307.0,
+          0.0,
+          0.0
+        ],
+        "hydro": [
+          0.0,
+          0.0,
+          4745392.234888159
+        ],
+        "lignite": [
+          3108937.3478138414,
+          0.0,
+          0.0
+        ],
+        "nuclear": [
+          7500695.203201811,
+          0.0,
+          0.0
+        ],
+        "offwind-ac": [
+          748527.1198601978,
+          0.0,
+          0.0
+        ],
+        "offwind-dc": [
+          1370894.056713952,
+          0.0,
+          0.0
+        ],
+        "oil": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "onwind": [
+          47739234.7067492,
+          0.0,
+          0.0
+        ],
+        "ror": [
+          2086332.1193407737,
+          0.0,
+          0.0
+        ],
+        "solar": [
+          2108355.6527119507,
+          0.0,
+          0.0
+        ]
+      },
+      "max_system_balance_residual_MW": 2.3283064365386963e-08,
+      "minimum_gscr_slack_pu": -1449.325649867056,
+      "negative_gscr_rows": 4508,
+      "warm_start": {
+        "branch": "without_gscr",
+        "source": "original_KW03_with_gscr",
+        "expansion_sha256": "dd2bbfd948631071997d6ccba87b3db2c9b18d02d4f7cc6e038434d9b6dfb628",
+        "dispatch_sha256": "614b8e46e76846622f3640bb5a6951497719e5b2f8dcc4ab03760c22b99d9209",
+        "repair_status": "OPTIMAL",
+        "repair_feasible": false,
+        "repair_wind_pv_MWh": 47346770.44133716
+      }
+    }
+  }
+}
