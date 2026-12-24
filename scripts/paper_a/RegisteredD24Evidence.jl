@@ -7,6 +7,25 @@ include("RegisteredOriginalCoordinates.jl")
 using .RegisteredOriginalCoordinates: original_coordinates
 
 const T02_PRODUCTION_ROOT = "D:/ResearchResults/FlexPlan_UC_GSCR/T02_OPERATIONAL_CLOSEOUT_20261214"
+const R1A_PRODUCTION_ROOTS = (
+    "D:/ResearchResults/FlexPlan_UC_GSCR/T02_R1A_PRODUCTION",
+    "E:/ResearchResults/FlexPlan_UC_GSCR/T02_R1A_PRODUCTION",
+)
+const R1B_PRODUCTION_ROOTS = (
+    "D:/ResearchResults/FlexPlan_UC_GSCR/T02_R1B_PRODUCTION",
+    "E:/ResearchResults/FlexPlan_UC_GSCR/T02_R1B_PRODUCTION",
+)
+
+r1a_path_key(path) = uppercase(replace(path,'\\'=>'/'))
+
+function r1a_production_root(path; resolve=realpath, roots=R1A_PRODUCTION_ROOTS)
+    key=r1a_path_key(path)
+    key in r1a_path_key.(roots) ||
+        throw(ArgumentError("R1A production root is outside the registered D: and E: locations"))
+    root=resolve(path)
+    r1a_path_key(root)==key || throw(ArgumentError("R1A production root resolves elsewhere"))
+    return root
+end
 
 function t02_custody_directory(directory)
     root = realpath(T02_PRODUCTION_ROOT)
@@ -24,13 +43,26 @@ These are source records. Original feasibility and bound qualification belong
 to the independent reviewer. The caller supplies the admitted run directory.
 """
 function export_point!(directory, built, run_id; evaluate=JuMP.value, allow_bplus_d=false,
-                       t02_production=false)
+                       t02_production=false, r1a_root=nothing, r1b_root=nothing,
+                       r1b_recovery=false,
+                       original_variables=JuMP.all_variables(built.pm.model))
     model = built.pm.model
     evaluate!==JuMP.value || JuMP.has_values(model) || throw(ArgumentError("no primal values to export"))
     root = realpath(directory)
     prefix = allow_bplus_d ?
         "D:/RESEARCHRESULTS/FLEXPLAN_UC_GSCR/M2A_S3_S4_BPLUS_669D01D_20261205/BPLUS_CORE_ATTEMPTS/" : "E:/"
-    if t02_production
+    if !isnothing(r1b_root)
+        custody=r1a_production_root(r1b_root;roots=R1B_PRODUCTION_ROOTS)
+        folder=r1b_recovery ? "T02-R1B-RECOVERY" : "T02-R1B"
+        get(built,:macro2_route,nothing)==:island_local_lift &&
+            r1a_path_key(root)==r1a_path_key(joinpath(custody,folder)) ||
+            throw(ArgumentError("R1B export requires the registered island LOCAL lift attempt"))
+    elseif !isnothing(r1a_root)
+        custody=r1a_production_root(r1a_root)
+        get(built,:macro2_route,nothing)==:island_local_lift &&
+            r1a_path_key(root)==r1a_path_key(joinpath(custody,"T02-R1A")) ||
+            throw(ArgumentError("R1A point export requires the registered island LOCAL lift attempt"))
+    elseif t02_production
         get(built,:macro2_route,nothing)==:island_local_lift ||
             throw(ArgumentError("T02 point export requires the island LOCAL lift"))
         dirname(root)==joinpath(realpath(T02_PRODUCTION_ROOT),"BPLUS_CORE_ATTEMPTS") &&
@@ -44,7 +76,7 @@ function export_point!(directory, built, run_id; evaluate=JuMP.value, allow_bplu
         for name in ("full_primal.csv","variable_coordinates.csv","physical_point.json","cost.csv",
             "asset_plan.csv","operation_hour.csv","dispatch_summary.csv"))
     any(ispath,values(paths)) && throw(ArgumentError("point records already exist"))
-    variables = JuMP.all_variables(model)
+    variables = original_variables
     all(v -> isfinite(evaluate(v)),variables) || error("non-finite primal coordinate")
     CSV.write(paths["full_primal.csv"], [
         (; variable_index=JuMP.index(v).value, value=evaluate(v),
