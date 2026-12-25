@@ -1,0 +1,207 @@
+diff --git a/scripts/paper_a/RunSeriesBPlusCore.jl b/scripts/paper_a/RunSeriesBPlusCore.jl
+index 2f2038a..73e2302 100644
+--- a/scripts/paper_a/RunSeriesBPlusCore.jl
++++ b/scripts/paper_a/RunSeriesBPlusCore.jl
+@@ -12,10 +12,21 @@ const BPLUS_CORE_TARGETS = Dict(
+     "P-Q70-D24-DCP-I-LOCAL-A2-PSD-EXACT_COMPLETE_EDGE_SOC" => ("I","LOCAL","gurobi",7200),
+     "P-Q70-D24-DCP-I-G0-A2-PSD-EXACT_COMPLETE_EDGE_SOC" => ("I","G0","gurobi",7200),
+     "P-Q70-D24-DCP-I-M0-ALL-A2-PSD-EXACT_COUNT_BITS" => ("I","M0-ALL","gurobi",7200),
++    "P-Q70-D24-DCP-C-G1-A2-PSD" => ("C","G1","gurobi",1800),
++    "P-Q70-D24-DCP-C-G2-A2-PSD" => ("C","G2","gurobi",1800),
++    "P-Q70-D24-DCP-I-G1-A2-PSD" => ("I","G1","gurobi",7200),
++    "P-Q70-D24-DCP-I-G2-A2-PSD" => ("I","G2","gurobi",7200),
+ )
++const BPLUS_IMPLEMENTED_WAVE_CAPS=Dict("A1"=>5400,"A2"=>21600,"B1"=>36000)
++
++function bplus_stage(position)
++    domain,target,_,_=BPLUS_CORE_TARGETS[position]
++    target in ("G1","G2") && return "B1"
++    return domain=="C" ? "A1" : "A2"
++end
+ 
+ function bplus_registration(path,digest,position)
+-    haskey(BPLUS_CORE_TARGETS,position) || error("outside the first B+ core waves")
++    haskey(BPLUS_CORE_TARGETS,position) || error("outside the implemented B+ D24 route set")
+     native_sha(path)==digest || error("B+ registration identity differs")
+     gate = JSON.parsefile(path)
+     gate["authority"]==BPLUS_AUTHORITY && gate["register_blob"]==BPLUS_REGISTER_BLOB &&
+@@ -27,12 +38,17 @@ function bplus_registration(path,digest,position)
+         gate[string(name)]==expected || error("B+ registration predicate pending: $name")
+     end
+     domain,target,_,_=BPLUS_CORE_TARGETS[position]
+-    route = if target=="M0-ALL"
++    route = if target=="G1"
++        "AFFINE_D_GE_ALPHA_P"
++    elseif target=="G2"
++        "INHERITED_FIXED_R"
++    elseif target=="M0-ALL"
+         domain=="C" ? "MCCORMICK_OUTER_PLUS_QUALIFIED_POINT" : "EXACT_COUNT_BITS"
+     else
+         domain=="C" ? "EXACT_PSD" : "EXACT_COMPLETE_EDGE_SOC"
+     end
+-    gate["route"]==route || error("B+ registered route differs from the authorized target")
++    gate["route"]==route && gate["stage"]==bplus_stage(position) ||
++        error("B+ registered route or wave differs from the authorized target")
+     evidence=gate["evidence"]
+     for requirement in ("independent_native_review","independent_result_export_review",
+                         "same_family_no_repeat_review","source_rights_and_custody")
+@@ -64,9 +80,9 @@ end
+ 
+ function bplus_reservation_budget(ledger,position,seconds,published)
+     ispath(joinpath(ledger,position)) && error("B+ attempt already reserved")
+-    totals = Dict("C"=>0.0,"I"=>0.0)
++    totals = Dict(stage=>0.0 for stage in keys(BPLUS_IMPLEMENTED_WAVE_CAPS))
+     for id in readdir(ledger)
+-        d,_,_,cap = BPLUS_CORE_TARGETS[id]
++        _,_,_,cap = BPLUS_CORE_TARGETS[id]
+         attempt = joinpath(ledger,id)
+         reservation = JSON.parsefile(joinpath(attempt,"attempt.json"))
+         reservation["candidate_id"]==id && 0<reservation["limit_s"]<=cap ||
+@@ -81,11 +97,11 @@ function bplus_reservation_budget(ledger,position,seconds,published)
+             proof["termination_sha256"]==native_sha(joinpath(attempt,"termination.json")) &&
+             occursin(r"^[0-9a-f]{40}$",proof["remote_commit"]) ||
+             error("earlier B+ attempt lacks verified publication: $id")
+-        totals[d] += elapsed
++        totals[bplus_stage(id)] += elapsed
+     end
+-    domain = BPLUS_CORE_TARGETS[position][1]
+-    totals[domain]+seconds <= (domain=="C" ? 5400 : 21600) &&
+-        sum(values(totals))+seconds <= 27000 || error("first B+ waves' wall allowance exhausted")
++    stage=bplus_stage(position)
++    totals[stage]+seconds <= BPLUS_IMPLEMENTED_WAVE_CAPS[stage] &&
++        sum(values(totals))+seconds <= 273600 || error("B+ wave or account wall allowance exhausted")
+ end
+ 
+ function bplus_disk_state(root)
+@@ -112,6 +128,7 @@ function bplus_labels(built)
+                 labels[row]=(;hour=nw,family=string(family),key=repr(key))
+             end
+         end
++        built.target=="G1" && continue
+         cert=pm.ext[:paper_a_certificates][nw]
+         for (block_id,block) in enumerate(cert.kind=="LOCAL" ? cert.blocks : [cert])
+             if hasproperty(block,:psd)
+@@ -199,7 +216,7 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
+             "profile_sha256","source_case_sha256","consumer_commit"))
+         identity["registration_sha256"] = digest
+         native_json(joinpath(attempt,"attempt.json"),Dict(
+-            "candidate_id"=>position,"limit_s"=>seconds,"registration_sha256"=>digest,
++            "candidate_id"=>position,"wave"=>gate["stage"],"limit_s"=>seconds,"registration_sha256"=>digest,
+             "solver_library_sha256"=>gate["solver_library_sha256"],
+             "native_receipt_sha256"=>native_sha(joinpath(audit,"native","native_probe_receipt.json")),
+             "native_dir"=>joinpath(audit,"native"),"input_and_admission_wall_s"=>(build_start-started)/1e9,
+diff --git a/scripts/paper_a/build_registered_d24.jl b/scripts/paper_a/build_registered_d24.jl
+index 18fc82b..3d1be2b 100644
+--- a/scripts/paper_a/build_registered_d24.jl
++++ b/scripts/paper_a/build_registered_d24.jl
+@@ -32,7 +32,7 @@ function _build_d24_variant(common, chronology, input, target, alpha, integer;
+         error("unregistered D24 target")
+     if bplus_core
+         series && scenario=="nominal" && alpha==2 && anchor===nothing &&
+-            target in ("LOCAL","G0","M0-ALL") || error("invalid B+ D24 A2 core route")
++            target in ("LOCAL","G0","M0-ALL","G1","G2") || error("invalid B+ D24 A2 route")
+     else
+         !series || (scenario=="nominal" && alpha==1) || error("SERIES_V1 requires nominal D24 A1")
+     end
+diff --git a/scripts/paper_a/qualify_series_bplus_core.jl b/scripts/paper_a/qualify_series_bplus_core.jl
+index 6c5949a..0b09209 100644
+--- a/scripts/paper_a/qualify_series_bplus_core.jl
++++ b/scripts/paper_a/qualify_series_bplus_core.jl
+@@ -24,14 +24,45 @@ function bplus_reference_options(path, domain, target)
+         "D24-$domain-$target-A1"
+     end
+     cell=JSON.parsefile(path)["cells"][reference]
+-    solver=domain=="C" && target!="M0-ALL" ? MosekTools.Optimizer : Gurobi.Optimizer
++    solver=domain=="C" && target in ("LOCAL","G0") ? MosekTools.Optimizer : Gurobi.Optimizer
+     settings=cell["production_solver_settings"]
+     return (;optimizer=JuMP.optimizer_with_attributes(solver,settings...),
+         objective_divisor=cell["objective_divisor"],settings_reference_sha256=BPLUS_REFERENCE_SETTINGS_SHA)
+ end
+ 
+-function verify_bplus_threshold(built)
++function verify_bplus_threshold(built;certificate_rows=NamedTuple[])
+     pm = built.pm
++    if built.target in ("G1","G2")
++        for nw in 1:24
++            x = FP._paper_a_online_expressions!(pm,nw)
++            rows,expected = if built.target=="G1"
++                c = PM.con(pm,nw,:gscr_gershgorin_sufficient)
++                ([c[r] for r in x.regions],x.b_src .- 2 .* x.p_fl)
++            else
++                weights=FP._paper_a_full37(pm.data)["g2_r"]
++                passive=PM.ref(pm,nw,:paper_a_regional).B0
++                any(!iszero(passive[i,j]) && weights[i]!=weights[j]
++                    for j in eachindex(weights) for i in 1:(j-1)) ||
++                    error("G2 weights are constant on every AC component")
++                expressions=[sum(weights[j]*(x.B[i,j]-(i==j ? 2*x.p_fl[i] : 0.0))
++                    for j in eachindex(weights)) for i in eachindex(weights)]
++                (pm.ext[:paper_a_certificates][nw].rows,expressions)
++            end
++            all(JuMP.isequal_canonical(JuMP.constraint_object(row).func -
++                JuMP.constraint_object(row).set.lower, expression)
++                for (row,expression) in zip(rows,expected)) ||
++                error("B+ original-coordinate certificate coefficients differ at $nw")
++            length(rows)==length(expected)==37 || error("incomplete certificate at $nw")
++            for (i,row) in enumerate(rows)
++                object=JuMP.constraint_object(row)
++                terms,constant=G3Readback.coefficients(object.func,column_id)
++                coefficients=[[column,value] for (column,value) in sort!(collect(terms);by=first)]
++                push!(certificate_rows,(;hour=nw,region_index=i,coefficients,
++                    lower=object.set.lower-constant))
++            end
++        end
++        return 24*37
++    end
+     certificates = pm.ext[:paper_a_certificates]
+     sort!(collect(keys(certificates))) == collect(1:24) || error("incomplete strength hours")
+     total = 0
+@@ -76,7 +107,7 @@ end
+ 
+ function qualify_bplus_core(config, domain, target, out, settings_path=nothing)
+     domain in ("C","I") || error("expected decision domain C or I")
+-    target in ("LOCAL","G0","M0-ALL") || error("expected LOCAL, G0 or M0-ALL")
++    target in ("LOCAL","G0","M0-ALL","G1","G2") || error("unknown nominated B+ D24 target")
+     out = realpath(out)
+     startswith(uppercase(replace(out,'\\'=>'/')),"E:/") || error("evidence belongs on E:")
+     diskstat(out).available >= 8 * 2^30 || error("insufficient E: headroom")
+@@ -94,12 +125,22 @@ function qualify_bplus_core(config, domain, target, out, settings_path=nothing)
+         built = build_prepared_d24(config["case"],BPLUS_CASE_SHA,config["native_csv_dir"],
+             config["cost_bridge"],target,2,domain=="I";series=true,bplus_core=true)
+         build_end_utc=string(now(UTC))*"Z"
+-        canonical = operational_signature(built,BPLUS_BASE_COLUMNS)
++        excluded_rows = target=="G1" ? [row for nw in FP.nw_ids(built.pm)
++            for row in values(PM.con(built.pm,nw,:gscr_gershgorin_sufficient))] : ()
++        canonical = operational_signature(built,BPLUS_BASE_COLUMNS;excluded_rows)
+         canonical.count==58827 && canonical.sha256==BPLUS_BASE_OPERATIONAL[domain] ||
+             error("operational constraints, original domains or objective differ from BASE")
+         report["operational_identity"] = canonical
+         report["anchor"] = verify_policy_rows(built,nothing,nothing)
+-        report["threshold_checks"] = verify_bplus_threshold(built)
++        certificate_rows=NamedTuple[]
++        report["threshold_checks"] = verify_bplus_threshold(built;certificate_rows)
++        if !isempty(certificate_rows)
++            path=joinpath(out,"original_certificate_rows.json")
++            native_json(path,Dict("target"=>target,"rows"=>certificate_rows,
++                "g2_ordered_weights_sha256"=>target=="G2" ?
++                    FP._paper_a_full37(built.pm.data)["g2_r_sha256"] : nothing))
++            report["original_certificate_rows_sha256"]=native_sha(path)
++        end
+         report["build_check_wall_s"] = (time_ns()-report["build_start_ns"])/1e9
+         probe = probe_d24_native!(built,joinpath(out,"native");case_sha256=BPLUS_CASE_SHA,
+             optimizer=options.optimizer,objective_divisor=options.objective_divisor)
+diff --git a/scripts/paper_a/qualify_series_s2.jl b/scripts/paper_a/qualify_series_s2.jl
+index ad0e5dc..709b0ac 100644
+--- a/scripts/paper_a/qualify_series_s2.jl
++++ b/scripts/paper_a/qualify_series_s2.jl
+@@ -4,9 +4,9 @@ using LinearAlgebra
+ 
+ column_id(v) = JuMP.index(v).value
+ 
+-function operational_signature(built, original_count)
++function operational_signature(built, original_count; excluded_rows=())
+     model = built.pm.model
+-    omitted = Set{JuMP.ConstraintRef}()
++    omitted = Set{JuMP.ConstraintRef}(excluded_rows)
+     for certificate in values(get(built.pm.ext,:paper_a_certificates,Dict()))
+         for c in (certificate.kind=="LOCAL" ? certificate.blocks : (certificate,))
+             hasproperty(c,:rows) && union!(omitted,c.rows)
