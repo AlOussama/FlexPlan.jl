@@ -36,3 +36,6 @@ output/
 # Exact large metric JSON/CSV artifacts are published in adjacent ZIP archives.
 reports/ap3_runs/**/metrics.json
 reports/ap3_runs/**/metrics.csv
+# BEGIN OWNER LOCAL RESULTS ALIAS 2026-12-25
+/_local_results/
+# END OWNER LOCAL RESULTS ALIAS 2026-12-25
