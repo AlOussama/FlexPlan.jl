@@ -15,6 +15,9 @@
   "cloud": {
     "id": "CLOUD_G14",
     "state": "PLANNING_ONLY",
+    "descriptor_schema": "paper_a.resolved_research_host.v1",
+    "study_envelope_schema": "paper_a.study_envelope.v1",
+    "inspection_entrypoint": "scripts/paper_a/ResearchIntegration.jl",
     "julia": "1.11.5",
     "solver": "Gurobi 14.0.0",
     "wrapper": "Gurobi.jl 1.10.0",

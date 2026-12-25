@@ -1,5 +1,18 @@
 # Paper A execution handoff
 
+## Portable read-only integration
+
+On the selected Linux runtime, `julia --startup-file=no --history-file=no --compiled-modules=existing --project=<project-dir> scripts/paper_a/ResearchIntegration.jl inspect-host <descriptor.json> <descriptor-sha256>` checks the resolved descriptor and reports `NO_SOLVE / HOLD`. The trusted launch context must bind the entrypoint and its includes before starting Julia. Use the existing Windows bootstrap and T01 paths for local execution. The public source exchange and the local execution freeze each retain their recorded scope.
+
+The controlled `paper_a.resolved_research_host.v1` descriptor carries:
+
+- `profile`, `hostname`, `uid` and `roots`. Each logical root has `path`, `mount_id`, `device` and `filesystem` from the process's actual mount namespace. Map `01_Input` to controlled native/source and cost bytes, `02_Intermediate` to the qualified prepared case and model references, and `03_Results` to existing attempt and analysis custody. Keep `scratch` separate. Each input/intermediate locator uses the existing artifact reference fields plus `root`. Exactly one `CASE_ROUTE_REFERENCE` locator binds `case_ref_sha256`.
+- `rights` contains the exact receipt's `path` and `sha256`. `archive_receipt_sha256` binds the archive rights/readback reference. Inspection checks the rights receipt bytes. Actual consent, entitlement and recoverability depend on their respective evidence.
+- `source` binds `commit`, `tree`, `manifest` and `manifest_sha256`. The execution inventory uses schema `paper_a.research_execution_sources.v1` and sorted `files` entries with `path` and `sha256`. `environment` pins the active `project`, effective `lock`, Julia executable and `native_library` with their separate SHA-256 values. The native library check is byte readback. Actual loaded library, ABI, parameters and model identity belong to M4.
+- `envelope` uses `paper_a.study_envelope.v1`. The code defines the exact field names and units. Its budget and recovery checks are side-effect-free and require actual authority and guard facts before they can be used at a productive boundary.
+
+For evidence readback, `ResearchIntegration.jl read-evidence <attempt-dir> <pins.json>` verifies the four existing phases using independently supplied `preflight`, `terminal`, `acceptance` and `preservation` SHA-256 pins. The reader returns byte readback status. Feed applicable accepted D24 evidence to the existing replay and comparisons at their recorded scope. An accepted K03 receipt and the matching result index are required for original-result claims. Keep native arrays, original primal evidence and original bound sides distinct.
+
 Start with the exact [Owner decision 56](https://github.com/AlOussama/research-map/blob/ef69279b9112cfac18efb086f5339f1442a1b93c/PAPER_A_TPWRS_COLD_REVIEW_01/CONV_M1/POST_STAGE1_REVIEWS/MA3_SGOV_FINALIZATION_RETURN_20261223/MA3_R_SGOV_MATHEMATICAL_FIRST_20261223/56_SGOV_OWNER_LOCAL_CHECKOUT_REPOSITORY_DATA_EXCHANGE_AND_M1_CLOSURE_20261225.md), the [M0 decision](https://github.com/AlOussama/research-map/blob/c180fb6755d4af4a280cc2aa66a1491efc662f4b/PAPER_A_TPWRS_COLD_REVIEW_01/CONV_M1/POST_STAGE1_REVIEWS/MA3_SGOV_FINALIZATION_RETURN_20261223/MA3_R_SGOV_MATHEMATICAL_FIRST_20261223/REPRO01/M0_SGOV_WORKFLOW_ADOPTION_AND_PARALLEL_DISPATCH.md) and [Research Execution Rules](RESEARCH_EXECUTION_RULES.md). Use M0 §3 for ORCH execution and REPRO §§2–4A for the shared interface. The prepared surface is `NO_SOLVE`. T01 requires a later individual S-GOV decision and the reviewed executable freeze. All local development uses the existing checkout.
 
 ## Exact T01 scope
