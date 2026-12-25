@@ -1,3 +1,18 @@
+if abspath(PROGRAM_FILE)==abspath(@__FILE__) && !isempty(ARGS) &&
+    first(ARGS) in ("--t01-check","--t01-claim","--t01-production",
+        "--t01-v2-check","--t01-v2-claim","--t01-v2-production")
+    include("T01ProductionRun.jl")
+    t01_entry(ARGS)
+    exit()
+end
+
+if abspath(PROGRAM_FILE)==abspath(@__FILE__) && !isempty(ARGS) && first(ARGS)=="--t01-technical"
+    length(ARGS)==7 || error("Expected --t01-technical MANIFEST SHA CONFIG CASE ARCHIVED_READBACK OUTPUT")
+    include("qualify_macro2_d24.jl")
+    qualify_t01_technical(ARGS[2:end]...)
+    exit()
+end
+
 include("probe_registered_d24_native.jl")
 include("RegisteredD24Evidence.jl")
 import Libdl

@@ -40,6 +40,69 @@ serializable(x::AbstractFloat) = isfinite(x) ? x : string(x)
 serializable(x) = x
 jsonline(io,x) = println(io,JSON.json(x))
 
+function atomic_evidence(path, payload; emit=jsonline)
+    pending = path*".pending"
+    !ispath(path) && !ispath(pending) || error("Evidence or pending evidence already exists")
+    open(pending,"w") do io
+        emit(io,payload)
+    end
+    # Keep a partial pending file on failure for controlled recovery.
+    mv(pending,path;force=false)
+    return path
+end
+
+function t01_native_arrays(read_array, sizes, result, primal, dual; probe_unknown=false)
+    result==1 || return (;availability="UNSUPPORTED_NATIVE_RESULT_INDEX",arrays=nothing)
+    feasible = (MOI.FEASIBLE_POINT,MOI.NEARLY_FEASIBLE_POINT)
+    rays = (MOI.INFEASIBILITY_CERTIFICATE,MOI.NEARLY_INFEASIBILITY_CERTIFICATE)
+    p_unknown=probe_unknown && primal==MOI.UNKNOWN_RESULT_STATUS
+    d_unknown=probe_unknown && dual==MOI.UNKNOWN_RESULT_STATUS
+    specifications = (("X",sizes.columns,primal in feasible || p_unknown),
+        ("Pi",sizes.linear_rows,dual in feasible || d_unknown),("RC",sizes.columns,dual in feasible || d_unknown),
+        ("QCPi",sizes.quadratic_rows,dual in feasible || d_unknown),
+        ("FarkasDual",sizes.linear_rows,dual in rays || d_unknown),("UnbdRay",sizes.columns,primal in rays || p_unknown))
+    records = Dict{String,Any}()
+    for (name,count,available_status) in specifications
+        count isa Int && count>=0 || error("Invalid T01 native roster size for $name")
+        data = if available_status
+            try
+                optional(() -> read_array(name,count))
+            catch e
+                e isa InterruptException && rethrow()
+                (;value=nothing,reason="NATIVE_ATTRIBUTE_ERROR:"*string(nameof(typeof(e))))
+            end
+        else
+            (;value=nothing,reason="RESULT_STATUS_EXCLUDES_ATTRIBUTE")
+        end
+        reason = data.reason
+        value = data.value
+        if isnothing(reason)
+            if !(value isa AbstractVector) || length(value)!=count
+                reason = "NATIVE_ARRAY_LENGTH_MISMATCH"
+            elseif !all(x->x isa Real && isfinite(x),value)
+                reason = "NONFINITE_NATIVE_ARRAY"
+            end
+        end
+        records[name] = (;value=isnothing(reason) ? value : nothing,reason,expected_count=count)
+    end
+    availability = all(x->isnothing(x.value),values(records)) ? "NO_AVAILABLE_ARRAYS" : "CHECK_INDIVIDUAL_ARRAYS"
+    return (;availability,index_base=0,units="NATIVE_OBJECTIVE_AND_COORDINATE_UNITS",arrays=records)
+end
+
+function t01_gurobi_arrays(backend,result,primal,dual; probe_unknown=false)
+    function count(attr)
+        value = Ref{Cint}()
+        Gurobi._check_ret(backend,Gurobi.GRBgetintattr(backend,attr,value))
+        return Int(value[])
+    end
+    sizes = (;columns=count("NumVars"),linear_rows=count("NumConstrs"),quadratic_rows=count("NumQConstrs"))
+    return t01_native_arrays(sizes,result,primal,dual;probe_unknown) do name,n
+        data = Vector{Float64}(undef,n)
+        isempty(data) || Gurobi._check_ret(backend,Gurobi.GRBgetdblattrarray(backend,name,0,n,data))
+        data
+    end
+end
+
 dual_coordinate(backend,index) = nothing
 
 dual_coordinate(backend::Gurobi.Optimizer,index::MOI.ConstraintIndex{MOI.VariableIndex}) =
@@ -142,7 +205,7 @@ function mosek_c_results(backend,result,primal_status,dual_status)
         arrays["barsj"] = [mosek_result_array(() -> Mosek.getbarsj(task,which,j)) for j in bars]
     end
     return (;availability="CHECK_INDIVIDUAL_ARRAYS",index_base=1,
-        solution_type=string(which),bar_encoding="MOSEK_LOWER_TRIANGLE_COLUMN_MAJOR",arrays)
+        solution_type=Mosek.tostr(which),bar_encoding="MOSEK_LOWER_TRIANGLE_COLUMN_MAJOR",arrays)
 end
 
 function native_constraint_results(io,backend,result,dual_status)
@@ -335,10 +398,26 @@ function gzip_result_identity(path)
 end
 
 function capture!(directory,model;integer,attempt_id,route,objective_divisor,identity,labels=Dict(),
-                  jsonl_encoding="jsonl",native_c_coordinates=false)
+                  jsonl_encoding="jsonl",native_c_coordinates=false,transformed_rows=false,
+                  t01_evidence=false,t01_persist=nothing,t01_promote=nothing)
     jsonl_encoding in ("jsonl","jsonl+gzip") || error("Unknown B+ result stream encoding")
     compressed = jsonl_encoding=="jsonl+gzip"
+    isnothing(t01_persist)==isnothing(t01_promote) || error("T01 requires durable stream and receipt writers together")
+    function write_stream(f,path)
+        isnothing(t01_promote) && return open_result_stream(f,path,compressed)
+        pending=path*".pending"
+        !ispath(path) && !ispath(pending) || error("T01 result stream already exists")
+        result=open_result_stream(f,pending,compressed)
+        t01_promote(pending,path)
+        return result
+    end
     backend = JuMP.unsafe_backend(model)
+    if t01_evidence
+        valid_label = route=="MACRO2_2A_ATTACH_ONLY" ? isnothing(attempt_id) :
+            route=="T01_UNSCALED_EDGE" && attempt_id isa AbstractString && !isempty(attempt_id)
+        native_c_coordinates && !integer && objective_divisor==1 && backend isa Gurobi.Optimizer && valid_label ||
+            error("T01 evidence requires the bound continuous Gurobi route and native coordinates")
+    end
     model_id = (;attempt_id,route,integer,objective_divisor,identity)
     termination=JuMP.termination_status(model)
     solver_measure(f) = termination==MOI.OPTIMIZE_NOT_CALLED ?
@@ -360,23 +439,41 @@ function capture!(directory,model;integer,attempt_id,route,objective_divisor,ide
     suffix = compressed ? ".jsonl.gz" : ".jsonl"
     dual_path = joinpath(directory,"native_constraint_dual"*suffix)
     primal_path = joinpath(directory,"jump_variable_primal"*suffix)
-    original_path = joinpath(directory,"original_constraint_result"*suffix)
+    row_stream = transformed_rows ? "transformed_constraint_result" : "original_constraint_result"
+    original_path = joinpath(directory,row_stream*suffix)
     path = joinpath(directory,"result_availability.json")
     coordinate_path = joinpath(directory,"native_constraint_coordinates"*suffix)
     any(ispath,(dual_path,primal_path,original_path,path,coordinate_path)) && error("result evidence already exists")
+    if !isnothing(t01_persist)
+        t01_evidence && route=="T01_UNSCALED_EDGE" || error("T01 durable persistence is production-route specific")
+        t01_persist(joinpath(directory,"t01_native_result_header.json"),summary)
+        # Preserve independently available C arrays before starting MOI streams.
+        for idx in 1:summary["native_result_count"]
+            p=JuMP.primal_status(model;result=idx)
+            d=JuMP.dual_status(model;result=idx)
+            raw=optional(() -> t01_gurobi_arrays(backend,idx,p,d;probe_unknown=true))
+            t01_persist(joinpath(directory,"t01_native_result_$idx.json"),
+                (;identity,result=idx,primal=string(p),dual=string(d),raw))
+        end
+    end
     if native_c_coordinates
-        summary["native_c_coordinates"] = open_result_stream(coordinate_path,compressed) do io
+        summary["native_c_coordinates"] = write_stream(coordinate_path) do io
             native_dual_coordinates!(io,backend)
         end
         summary["native_c_coordinate_stream"] = compressed ? gzip_result_identity(coordinate_path) :
             (;file=basename(coordinate_path),sha256=open(io->bytes2hex(sha256(io)),coordinate_path))
     end
-    open_result_stream(dual_path,compressed) do dual_io
-        open_result_stream(primal_path,compressed) do primal_io
-            open_result_stream(original_path,compressed) do original_io
+    write_stream(dual_path) do dual_io
+        write_stream(primal_path) do primal_io
+            write_stream(original_path) do original_io
             for result in 1:summary["native_result_count"]
                 primal = JuMP.primal_status(model;result)
                 dual = JuMP.dual_status(model;result)
+                if t01_evidence && isnothing(t01_persist)
+                    raw = t01_gurobi_arrays(backend,result,primal,dual)
+                    atomic_evidence(joinpath(directory,"t01_native_result_$result.json"),
+                        (;identity,result,primal=string(primal),dual=string(dual),raw))
+                end
                 if primal != MOI.NO_SOLUTION
                     for v in JuMP.all_variables(model)
                         jsonline(primal_io,(;result,jump_index=JuMP.index(v).value,
@@ -395,13 +492,18 @@ function capture!(directory,model;integer,attempt_id,route,objective_divisor,ide
                 native_dual_objective = integer || dual==MOI.NO_SOLUTION ? nothing :
                     optional(() -> MOI.get(backend,MOI.DualObjectiveValue(result)))
                 original_rows = original_constraint_results(original_io,model,backend,result;
-                    primal_status=primal,dual_status=dual,integer,objective_divisor,labels)
+                    primal_status=primal,dual_status=isnothing(t01_persist) ? dual : MOI.NO_SOLUTION,
+                    integer,objective_divisor,labels)
                 flush(original_io)
                 push!(summary["results"],(;result,primal_status=string(primal),dual_status=string(dual),
                     native_primal_objective=primal==MOI.NO_SOLUTION ? nothing :
                         optional(() -> MOI.get(backend,MOI.ObjectiveValue(result))),
                     native_dual_objective,raw_duals,original_rows))
-                if native_c_coordinates && !integer && backend isa Gurobi.Optimizer
+                if t01_evidence
+                    native_file = joinpath(directory,"t01_native_result_$result.json")
+                    summary["results"][end] = merge(summary["results"][end],
+                        (;native_c_result_file=basename(native_file),native_c_result_sha256=open(x->bytes2hex(sha256(x)),native_file)))
+                elseif native_c_coordinates && !integer && backend isa Gurobi.Optimizer
                     # Preserve unsplit RC alongside MOI's estimated allocation to bounds.
                     summary["results"][end] = merge(summary["results"][end],
                         (;raw_gurobi_c_result=gurobi_c_results(backend,result,primal,dual)))
@@ -415,15 +517,20 @@ function capture!(directory,model;integer,attempt_id,route,objective_divisor,ide
     end
     if compressed
         streams = ("native_constraint_dual"=>dual_path,"jump_variable_primal"=>primal_path,
-            "original_constraint_result"=>original_path)
+            row_stream=>original_path)
         summary["result_streams"] = Dict(name=>gzip_result_identity(file) for (name,file) in streams)
     else
         for data_path in (dual_path,primal_path,original_path)
             summary[basename(data_path)*"_sha256"] = open(io -> bytes2hex(sha256(io)),data_path)
         end
     end
-    open(path,"w") do io
-        jsonline(io,summary)
+    if t01_evidence
+        summary["original_dual_certificate"] = (;value=nothing,reason="NOT_QUALIFIED_FROM_NATIVE_ARRAYS")
+        isnothing(t01_persist) ? atomic_evidence(path,summary) : t01_persist(path,summary)
+    else
+        open(path,"w") do io
+            jsonline(io,summary)
+        end
     end
     return path
 end

@@ -1,0 +1,486 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "T01 future production gate v1 — SPECIFICATION ONLY",
+  "description": "No gate instance issued. Schema conformance alone is not authorization. Independent S-GOV exact-byte digest and authority anchor, evidence semantics, ledger and live checks per 33 required.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "authority",
+    "status",
+    "mode",
+    "permission",
+    "max_attempts",
+    "candidate_id",
+    "case_row_07A",
+    "route_instance",
+    "route",
+    "date",
+    "operator",
+    "pf",
+    "domain",
+    "target",
+    "alpha",
+    "quota_pct",
+    "hours",
+    "objective_divisor",
+    "attempt_id",
+    "issued_utc",
+    "not_before_utc",
+    "expires_utc",
+    "resource_account",
+    "scope",
+    "source_case_sha256",
+    "cost_bridge_sha256",
+    "model_profile_sha256",
+    "archived_native_mps_sha256",
+    "custody_proposal_sha256",
+    "historical_001_registration_sha256",
+    "historical_001_terminal_sha256",
+    "production_root",
+    "production_volume_id",
+    "attempt_directory",
+    "monitor_directory",
+    "producer",
+    "production_solver_settings",
+    "resources",
+    "evidence"
+  ],
+  "properties": {
+    "schema": {
+      "const": "paper_a.t01.individual_production_admission.v1"
+    },
+    "authority": {
+      "const": "S-GOV"
+    },
+    "status": {
+      "const": "READY_VERIFIED_REGISTERED"
+    },
+    "mode": {
+      "const": "PRODUCTION"
+    },
+    "permission": {
+      "const": true
+    },
+    "max_attempts": {
+      "const": 1
+    },
+    "candidate_id": {
+      "const": "P-Q70-D24-DCP-C-G0-A2-PSD-EXACT_PSD"
+    },
+    "case_row_07A": {
+      "const": 4
+    },
+    "route_instance": {
+      "const": "R0972"
+    },
+    "route": {
+      "const": "G0-FULL-EDGE/unscaled_edge"
+    },
+    "date": {
+      "const": "2013-02-23"
+    },
+    "operator": {
+      "const": "SERIES_V1"
+    },
+    "pf": {
+      "const": "DCP"
+    },
+    "domain": {
+      "const": "C"
+    },
+    "target": {
+      "const": "G0"
+    },
+    "alpha": {
+      "const": 2
+    },
+    "quota_pct": {
+      "const": 70
+    },
+    "hours": {
+      "const": 24
+    },
+    "objective_divisor": {
+      "const": 1
+    },
+    "attempt_id": {
+      "type": "string",
+      "pattern": "^T01-07A04-R0972-A[0-9]{6}$"
+    },
+    "issued_utc": {
+      "$ref": "#/$defs/utc"
+    },
+    "not_before_utc": {
+      "$ref": "#/$defs/utc"
+    },
+    "expires_utc": {
+      "$ref": "#/$defs/utc"
+    },
+    "resource_account": {
+      "$ref": "#/$defs/id"
+    },
+    "scope": {
+      "const": "PORTFOLIO_PRIMAL_RAW_ONLY_NO_NEW_ORIGINAL_L"
+    },
+    "source_case_sha256": {
+      "const": "89d9cab1a8005ba411edfa76ddd5149357caa9dc6ebe63d75001cd92f779c5d3"
+    },
+    "cost_bridge_sha256": {
+      "const": "ec344ecd4c191595b054f5d66474b82f8079069ee6fa2ef0c7e1223de436d8e5"
+    },
+    "model_profile_sha256": {
+      "const": "51365907275f9506fab0e65715b7547da7450a58b5c8a36b05a8a34130c5f9f9"
+    },
+    "archived_native_mps_sha256": {
+      "const": "bee079cf7cd48a846909f9ea209053c17b599e4fa3082898244ea5d466142f32"
+    },
+    "custody_proposal_sha256": {
+      "const": "cb37d8f7a513f41833303954079d33fabccb69cc9bc5a0717482742f421cccee"
+    },
+    "historical_001_registration_sha256": {
+      "const": "2506002753ae40c37643112e1523f7c9b5e2bcc40230dc1f013e3b8c8863d652"
+    },
+    "historical_001_terminal_sha256": {
+      "const": "e237676469500b49d7caeb86df5cee073b865e8a5e0db2d124491a31cd118ff5"
+    },
+    "production_root": {
+      "$ref": "#/$defs/path"
+    },
+    "production_volume_id": {
+      "$ref": "#/$defs/id"
+    },
+    "attempt_directory": {
+      "$ref": "#/$defs/path"
+    },
+    "monitor_directory": {
+      "$ref": "#/$defs/path"
+    },
+    "producer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "consumer_commit",
+        "consumer_tree",
+        "source_manifest",
+        "tracked_diff_sha256",
+        "environment_manifest",
+        "julia_binary_sha256",
+        "solver_library_sha256",
+        "native_readback_contract",
+        "original_native_map",
+        "export_manifest"
+      ],
+      "properties": {
+        "consumer_commit": {
+          "$ref": "#/$defs/git"
+        },
+        "consumer_tree": {
+          "$ref": "#/$defs/git"
+        },
+        "source_manifest": {
+          "$ref": "#/$defs/ref"
+        },
+        "tracked_diff_sha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "environment_manifest": {
+          "$ref": "#/$defs/ref"
+        },
+        "julia_binary_sha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "solver_library_sha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "native_readback_contract": {
+          "$ref": "#/$defs/ref"
+        },
+        "original_native_map": {
+          "$ref": "#/$defs/ref"
+        },
+        "export_manifest": {
+          "$ref": "#/$defs/ref"
+        }
+      }
+    },
+    "production_solver_settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "backend",
+        "solver_version",
+        "Method",
+        "NonConvex",
+        "Threads",
+        "QCPDual",
+        "BarConvTol",
+        "BarQCPConvTol",
+        "BarQCPConvTol_origin",
+        "FeasibilityTol",
+        "IntFeasTol",
+        "MIPGap",
+        "OptimalityTol",
+        "Seed",
+        "TimeLimit",
+        "effective_settings_receipt"
+      ],
+      "properties": {
+        "backend": {
+          "const": "gurobi"
+        },
+        "solver_version": {
+          "const": "13.0.3"
+        },
+        "Method": {
+          "const": -1
+        },
+        "NonConvex": {
+          "const": 0
+        },
+        "Threads": {
+          "const": 1
+        },
+        "QCPDual": {
+          "const": 1
+        },
+        "BarConvTol": {
+          "const": 1e-8
+        },
+        "BarQCPConvTol": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "BarQCPConvTol_origin": {
+          "$ref": "#/$defs/id"
+        },
+        "FeasibilityTol": {
+          "const": 1e-8
+        },
+        "IntFeasTol": {
+          "const": 1e-8
+        },
+        "MIPGap": {
+          "const": 1e-8
+        },
+        "OptimalityTol": {
+          "const": 1e-9
+        },
+        "Seed": {
+          "const": 20261020
+        },
+        "TimeLimit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1200
+        },
+        "effective_settings_receipt": {
+          "$ref": "#/$defs/ref"
+        }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "solver_limit_s",
+        "external_wall_ms",
+        "pre_bound_ms",
+        "normal_tail_bound_ms",
+        "termination_reserve_ms",
+        "free_floor_bytes",
+        "additional_margin_bytes",
+        "retained_stock_cap_bytes",
+        "stage_peak_budget_bytes",
+        "minimum_available_ram_bytes",
+        "process_tree_memory_budget_bytes",
+        "one_slot",
+        "resource_account",
+        "full_actual_elapsed_including_overrun",
+        "backup_plan"
+      ],
+      "properties": {
+        "solver_limit_s": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1200
+        },
+        "external_wall_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1800000
+        },
+        "pre_bound_ms": {
+          "$ref": "#/$defs/positiveInt"
+        },
+        "normal_tail_bound_ms": {
+          "$ref": "#/$defs/positiveInt"
+        },
+        "termination_reserve_ms": {
+          "$ref": "#/$defs/positiveInt"
+        },
+        "free_floor_bytes": {
+          "const": 8589934592
+        },
+        "additional_margin_bytes": {
+          "type": "integer",
+          "minimum": 536870912
+        },
+        "retained_stock_cap_bytes": {
+          "const": 25769803776
+        },
+        "stage_peak_budget_bytes": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "pre",
+            "native",
+            "export",
+            "persistence"
+          ],
+          "properties": {
+            "pre": {
+              "$ref": "#/$defs/positiveInt"
+            },
+            "native": {
+              "$ref": "#/$defs/positiveInt"
+            },
+            "export": {
+              "$ref": "#/$defs/positiveInt"
+            },
+            "persistence": {
+              "$ref": "#/$defs/positiveInt"
+            }
+          }
+        },
+        "minimum_available_ram_bytes": {
+          "$ref": "#/$defs/positiveInt"
+        },
+        "process_tree_memory_budget_bytes": {
+          "$ref": "#/$defs/positiveInt"
+        },
+        "one_slot": {
+          "const": true
+        },
+        "resource_account": {
+          "$ref": "#/$defs/id"
+        },
+        "full_actual_elapsed_including_overrun": {
+          "const": true
+        },
+        "backup_plan": {
+          "$ref": "#/$defs/ref"
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "independent_production_T_FREEZE",
+        "independent_primal_plan_cost_export",
+        "independent_raw_native_terminal_export",
+        "independent_operational_live_review",
+        "resource_grant",
+        "no_repeat_exception",
+        "existing_registration_and_prior_publications",
+        "owner_custody_and_data_rights",
+        "production_disk_ram_budget",
+        "independent_backup_reader_restore",
+        "guard_process_tree_suspend",
+        "time_and_persistence_proof",
+        "host_license_slot",
+        "original_replay_K03_contract"
+      ],
+      "properties": {
+        "independent_production_T_FREEZE": {
+          "$ref": "#/$defs/ref"
+        },
+        "independent_primal_plan_cost_export": {
+          "$ref": "#/$defs/ref"
+        },
+        "independent_raw_native_terminal_export": {
+          "$ref": "#/$defs/ref"
+        },
+        "independent_operational_live_review": {
+          "$ref": "#/$defs/ref"
+        },
+        "resource_grant": {
+          "$ref": "#/$defs/ref"
+        },
+        "no_repeat_exception": {
+          "$ref": "#/$defs/ref"
+        },
+        "existing_registration_and_prior_publications": {
+          "$ref": "#/$defs/ref"
+        },
+        "owner_custody_and_data_rights": {
+          "$ref": "#/$defs/ref"
+        },
+        "production_disk_ram_budget": {
+          "$ref": "#/$defs/ref"
+        },
+        "independent_backup_reader_restore": {
+          "$ref": "#/$defs/ref"
+        },
+        "guard_process_tree_suspend": {
+          "$ref": "#/$defs/ref"
+        },
+        "time_and_persistence_proof": {
+          "$ref": "#/$defs/ref"
+        },
+        "host_license_slot": {
+          "$ref": "#/$defs/ref"
+        },
+        "original_replay_K03_contract": {
+          "$ref": "#/$defs/ref"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "git": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+    },
+    "positiveInt": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "locator",
+        "sha256"
+      ],
+      "properties": {
+        "locator": {
+          "$ref": "#/$defs/path"
+        },
+        "sha256": {
+          "$ref": "#/$defs/digest"
+        }
+      }
+    }
+  }
+}

@@ -7,6 +7,39 @@ include("RegisteredOriginalCoordinates.jl")
 using .RegisteredOriginalCoordinates: original_coordinates
 
 const T02_PRODUCTION_ROOT = "D:/ResearchResults/FlexPlan_UC_GSCR/T02_OPERATIONAL_CLOSEOUT_20261214"
+const R1A_PRODUCTION_ROOTS = (
+    "D:/<CONTROLLED_LOCAL_CUSTODY_01>",
+    "E:/<CONTROLLED_LOCAL_CUSTODY_02>",
+)
+const R1B_PRODUCTION_ROOTS = (
+    "D:/<CONTROLLED_LOCAL_CUSTODY_03>",
+    "E:/<CONTROLLED_LOCAL_CUSTODY_04>",
+)
+
+r1a_path_key(path) = uppercase(replace(path,'\\'=>'/'))
+
+function t01_primal_export(primal_status, export_point)
+    primal_status in (JuMP.MOI.FEASIBLE_POINT,JuMP.MOI.NEARLY_FEASIBLE_POINT) ||
+        return (;files=nothing,reason="NO_ORIGINAL_POINT_FOR_RESULT_STATUS")
+    return (;files=export_point(),reason=nothing)
+end
+
+function t01_cost_reconciliation(economic, physical, offset)
+    offset == -21762790566.57935 || error("T01 original objective offset differs")
+    all(isfinite,(economic,physical)) || error("T01 original objective or physical components unavailable")
+    return (;original_eur2025=economic,physical_components_eur2025=physical,
+        offset_in_objective_eur2025=offset,divisor=1,reconciliation_residual_eur2025=economic-physical,
+        status="PENDING_INDEPENDENT_ORIGINAL_CHECK")
+end
+
+function r1a_production_root(path; resolve=realpath, roots=R1A_PRODUCTION_ROOTS)
+    key=r1a_path_key(path)
+    key in r1a_path_key.(roots) ||
+        throw(ArgumentError("R1A production root is outside the registered D: and E: locations"))
+    root=resolve(path)
+    r1a_path_key(root)==key || throw(ArgumentError("R1A production root resolves elsewhere"))
+    return root
+end
 
 function t02_custody_directory(directory)
     root = realpath(T02_PRODUCTION_ROOT)
@@ -24,13 +57,42 @@ These are source records. Original feasibility and bound qualification belong
 to the independent reviewer. The caller supplies the admitted run directory.
 """
 function export_point!(directory, built, run_id; evaluate=JuMP.value, allow_bplus_d=false,
-                       t02_production=false)
+                       t02_production=false, r1a_root=nothing, r1b_root=nothing,
+                       r1b_recovery=false,
+                       original_variables=JuMP.all_variables(built.pm.model), t01_original=false,
+                       t01_attempt=nothing, t01_result_index=nothing)
     model = built.pm.model
+    if t01_original
+        get(built,:macro2_route,nothing)==:unscaled_edge && built.pf=="DCP" && built.target=="G0" &&
+            built.alpha==2 && !built.integer && built.profile=="51365907275f9506fab0e65715b7547da7450a58b5c8a36b05a8a34130c5f9f9" &&
+            !allow_bplus_d && !t02_production && isnothing(r1a_root) && isnothing(r1b_root) ||
+            error("T01 original export requires the exact continuous G0 Edge route")
+    end
     evaluate!==JuMP.value || JuMP.has_values(model) || throw(ArgumentError("no primal values to export"))
     root = realpath(directory)
     prefix = allow_bplus_d ?
-        "D:/RESEARCHRESULTS/FLEXPLAN_UC_GSCR/M2A_S3_S4_BPLUS_669D01D_20261205/BPLUS_CORE_ATTEMPTS/" : "E:/"
-    if t02_production
+        "D:/<CONTROLLED_LOCAL_CUSTODY_06>/" : "E:/"
+    if !isnothing(t01_attempt)
+        attempt=realpath(t01_attempt)
+        claim=JSON.parsefile(joinpath(attempt,"t01_single_claim.json"))
+        t01_original && t01_result_index isa Int && t01_result_index>0 &&
+            claim["status"]=="CONSUMED_PREOPTIMIZATION" && claim["attempt_id"]==run_id==basename(attempt) &&
+            isfile(joinpath(attempt,"optimizer_entry.json")) &&
+            r1a_path_key(root)==r1a_path_key(joinpath(attempt,"original_result_$t01_result_index.pending")) &&
+            occursin(r"^D:/<CONTROLLED_LOCAL_CUSTODY_07>"i,r1a_path_key(attempt)) ||
+            error("T01 original export must use the exact claimed production result path")
+    elseif !isnothing(r1b_root)
+        custody=r1a_production_root(r1b_root;roots=R1B_PRODUCTION_ROOTS)
+        folder=r1b_recovery ? "T02-R1B-RECOVERY" : "T02-R1B"
+        get(built,:macro2_route,nothing)==:island_local_lift &&
+            r1a_path_key(root)==r1a_path_key(joinpath(custody,folder)) ||
+            throw(ArgumentError("R1B export requires the registered island LOCAL lift attempt"))
+    elseif !isnothing(r1a_root)
+        custody=r1a_production_root(r1a_root)
+        get(built,:macro2_route,nothing)==:island_local_lift &&
+            r1a_path_key(root)==r1a_path_key(joinpath(custody,"T02-R1A")) ||
+            throw(ArgumentError("R1A point export requires the registered island LOCAL lift attempt"))
+    elseif t02_production
         get(built,:macro2_route,nothing)==:island_local_lift ||
             throw(ArgumentError("T02 point export requires the island LOCAL lift"))
         dirname(root)==joinpath(realpath(T02_PRODUCTION_ROOT),"BPLUS_CORE_ATTEMPTS") &&
@@ -44,7 +106,7 @@ function export_point!(directory, built, run_id; evaluate=JuMP.value, allow_bplu
         for name in ("full_primal.csv","variable_coordinates.csv","physical_point.json","cost.csv",
             "asset_plan.csv","operation_hour.csv","dispatch_summary.csv"))
     any(ispath,values(paths)) && throw(ArgumentError("point records already exist"))
-    variables = JuMP.all_variables(model)
+    variables = original_variables
     all(v -> isfinite(evaluate(v)),variables) || error("non-finite primal coordinate")
     CSV.write(paths["full_primal.csv"], [
         (; variable_index=JuMP.index(v).value, value=evaluate(v),
@@ -61,6 +123,13 @@ function export_point!(directory, built, run_id; evaluate=JuMP.value, allow_bplu
     point["renewable_capacity_MW"] = Dict{String,Float64}()
     for t in hours
         snap = point["snapshots"][string(t)]
+        if t01_original
+            online = pm.ext[:paper_a_online][t]
+            cert = pm.ext[:paper_a_certificates][t]
+            snap["t01_strength"] = Dict("regions"=>online.regions,"d_pu"=>evaluate.(online.b_src),
+                "p_pu"=>evaluate.(online.p_fl),"edges"=>cert.edges,"allocations"=>[
+                    [evaluate(cert.q[k,side]) for side in 1:2] for k in eachindex(cert.edges)])
+        end
         snap["renewable_dispatch_MW"] = Dict{String,Float64}()
         snap["dcline_flows_MW"] = Dict(string(i)=>[
             pm.data["baseMVA"] * evaluate(PM.var(pm,t,:p_dc,(i,line["f_bus"],line["t_bus"]))),
@@ -94,6 +163,20 @@ function export_point!(directory, built, run_id; evaluate=JuMP.value, allow_bplu
          objective_contribution=weighted,point_status="SOLVER_RETURNED_UNQUALIFIED"))
     end
     CSV.write(paths["cost.csv"],rows)
+    if t01_original
+        objective = JuMP.objective_function(model)
+        economic = evaluate(objective)
+        physical = sum(row.objective_contribution for row in rows)
+        check = t01_cost_reconciliation(economic,physical,objective.constant)
+        path = joinpath(root,"t01_original_cost_reconciliation.json")
+        pending = path*".pending"
+        !ispath(path) && !ispath(pending) || error("T01 original cost evidence already exists")
+        open(pending,"w") do io
+            JSON.print(io,check)
+        end
+        mv(pending,path;force=false)
+        paths[basename(path)] = path
+    end
     portfolio,operation = asset_tables(built,point,run_id)
     CSV.write(paths["asset_plan.csv"],portfolio)
     CSV.write(paths["operation_hour.csv"],operation)

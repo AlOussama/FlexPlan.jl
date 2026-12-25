@@ -4,18 +4,21 @@ import ..T01ProductionContract as C
 using Sockets: gethostname
 
 const SCHEMA = "paper_a.research_admission.v2"
+const APPROVAL_SCHEMA = "paper_a.documented_research_approval.v1"
+const EVIDENCE_SCHEMA = "paper_a.research_approval_evidence.v1"
+const APPROVAL_ACTIONS = ("sgov_decision", "owner_consent")
 const DECISION_REPO = "AlOussama/research-map"
 const OWNER_APPROVER = "AlOussama"
-const GH = raw"C:\Program Files\GitHub CLI\gh.exe"
 const WHOAMI = raw"C:\Windows\System32\whoami.exe"
 const ROOT = joinpath(dirname(C.STOCK[end]), "T01_PRODUCTION")
 const OMIT_V1 = ("schema", "status", "custody_proposal_sha256", "evidence")
 
-function document(gate_bytes, now)
+function document(gate_bytes, now; remaining_ms=nothing, historical=false)
     gate = C.json(gate_bytes)
     legacy = C.manifest_schema()
     common = setdiff(legacy["required"], collect(OMIT_V1))
-    additions = ("schema", "status", "approval_pr", "execution_freeze", "history",
+    approval_field = historical ? "approval_pr" : "decision_file"
+    additions = ("schema", "status", approval_field, "execution_freeze", "history",
         "workspace_rights", "host_id", "writer_sid", "available_account_ms", "host_reserve_bytes",
         "k03_backup_budget_ms", "no_repeat_001")
     C.require(C.object(gate, (common..., additions...)), "Unexpected or missing research-admission fields")
@@ -29,8 +32,13 @@ function document(gate_bytes, now)
     for key in ("execution_freeze", "history", "workspace_rights")
         C.check_schema(gate[key], defs["ref"], defs, key)
     end
-    for key in ("approval_pr", "available_account_ms", "host_reserve_bytes", "k03_backup_budget_ms")
+    for key in ("available_account_ms", "host_reserve_bytes", "k03_backup_budget_ms")
         C.check_schema(gate[key], defs["positiveInt"], defs, key)
+    end
+    if historical
+        C.check_schema(gate["approval_pr"], defs["positiveInt"], defs, "approval_pr")
+    else
+        C.windows_path(gate["decision_file"])
     end
     for key in ("host_id", "writer_sid")
         C.check_schema(gate[key], defs["id"], defs, key)
@@ -38,7 +46,7 @@ function document(gate_bytes, now)
     C.require(occursin(r"^S-1-[0-9]+(?:-[0-9]+)+$", gate["writer_sid"]),
         "Expected an exact Windows writer SID")
     resources = gate["resources"]
-    C.valid_time(gate, now; remaining_ms=resources["external_wall_ms"])
+    C.valid_time(gate, now; remaining_ms=something(remaining_ms, resources["external_wall_ms"]))
     C.time_budget(resources)
     C.invocation(gate)
     C.check_paths(gate, ROOT)
@@ -53,12 +61,7 @@ function document(gate_bytes, now)
     return gate
 end
 
-function service(endpoint; pages=false)
-    flags = pages ? ["--paginate", "--slurp"] : String[]
-    return C.json(read(Cmd([GH, "api", "--hostname", "github.com", "--method", "GET",
-        flags..., endpoint])))
-end
-
+"""Verify an archived review under the former approval contract."""
 function verify_review(producer, pr, reviews, decision_sha)
     C.require(C.id(producer) && lowercase(producer) != lowercase(OWNER_APPROVER),
         "GitHub Owner and producer authenticate as the same principal")
@@ -78,21 +81,65 @@ function verify_review(producer, pr, reviews, decision_sha)
         approving_principal=OWNER_APPROVER, reviewed_commit=current["commit_id"])
 end
 
-"""Read-only proof of the decision bytes. It neither claims a slot nor enables optimization."""
-function check_approval(path)
-    bytes = C.regular(C.windows_path(path))
-    gate = document(bytes, C.timekey(C.clock_utc()))
-    producer = service("user")["login"]
-    C.require(C.id(producer) && lowercase(producer) != lowercase(OWNER_APPROVER),
-        "GitHub Owner and producer authenticate as the same principal")
-    base = "repos/$DECISION_REPO/pulls/$(gate["approval_pr"])"
-    decision_sha = C.sha(bytes)
-    approval = verify_review(producer, service(base), service(base * "/reviews"; pages=true), decision_sha)
-    return (; status="DECISION_BYTES_APPROVED", gate, decision_sha256=decision_sha, approval,
+function verify_documentary_record(bytes, required_action, attempt_id, payload_sha, issued, approved)
+    evidence = C.json(bytes)
+    C.require(C.object(evidence, ("schema", "attempt_id", "decision_sha256", "actions")) &&
+        evidence["schema"] == EVIDENCE_SCHEMA && evidence["attempt_id"] == attempt_id &&
+        evidence["decision_sha256"] == payload_sha && evidence["actions"] isa AbstractDict &&
+        haskey(evidence["actions"], required_action), "T01 documentary evidence differs from this decision or action")
+    for (role, action) in evidence["actions"]
+        C.require(role in APPROVAL_ACTIONS &&
+            C.object(action, ("status", "authority", "recorded_utc", "source_ref")) &&
+            action["status"] == "APPROVED" &&
+            action["authority"] == (role == "owner_consent" ? OWNER_APPROVER : "S-GOV") &&
+            action["source_ref"] isa AbstractString && 0 < length(strip(action["source_ref"])) <= 1024,
+            "T01 referenced action is withdrawn, missing a source or has the wrong authority")
+        time = C.timekey(action["recorded_utc"])
+        C.require(role == "owner_consent" ? time == approved : issued <= time <= approved,
+            "T01 referenced action time differs from the documented approval")
+    end
+end
+
+function documented_approval(bytes, path, now; remaining_ms=nothing, read_evidence=C.regular)
+    record = C.json(bytes)
+    C.require(C.object(record, ("schema", "decision_json", "approval")) &&
+        record["schema"] == APPROVAL_SCHEMA && record["decision_json"] isa AbstractString,
+        "Expected the documented S-GOV and Owner approval record")
+    payload = Vector{UInt8}(codeunits(record["decision_json"]))
+    gate = document(payload, now; remaining_ms)
+    C.require(C.pathkey(C.windows_path(path)) == C.pathkey(gate["decision_file"]),
+        "T01 approval was opened outside its bound decision path")
+    consent = record["approval"]
+    payload_sha = C.sha(payload)
+    C.require(C.object(consent, ("status", "owner", "approved_utc", "decision_sha256",
+        "attempt_id", "sgov_decision", "owner_consent")) &&
+        consent["status"] == "APPROVED" && consent["owner"] == OWNER_APPROVER &&
+        consent["attempt_id"] == gate["attempt_id"] && consent["decision_sha256"] == payload_sha,
+        "T01 documented approval is absent, withdrawn or differs from the exact decision")
+    issued = C.timekey(gate["issued_utc"])
+    approved = C.timekey(consent["approved_utc"])
+    C.require(issued <= approved <= now, "T01 documentary approval is outside its decision chronology")
+    for role in APPROVAL_ACTIONS
+        verify_documentary_record(C.file_ref(consent[role], read_evidence), role, gate["attempt_id"], payload_sha,
+            issued, approved)
+    end
+    # These pins preserve the records of the organizational decision and consent.
+    approval = (; mechanism="DOCUMENTED_SGOV_OWNER", owner=consent["owner"],
+        approved_utc=consent["approved_utc"], decision_payload_sha256=payload_sha,
+        sgov_decision=consent["sgov_decision"], owner_consent=consent["owner_consent"])
+    return (; status="DECISION_BYTES_APPROVED", gate, decision_sha256=C.sha(bytes), approval,
         execution_admission="HOLD")
 end
 
-function workspace(gate, monitor)
+"""Check the exact current documentary approval before any productive side effect."""
+function check_approval(path; remaining_ms=nothing)
+    result = documented_approval(C.regular(C.windows_path(path)), path, C.timekey(C.clock_utc()); remaining_ms)
+    C.valid_time(result.gate, C.timekey(C.clock_utc());
+        remaining_ms=something(remaining_ms, result.gate["resources"]["external_wall_ms"]))
+    return result
+end
+
+function workspace(gate, monitor; lock_mode=:idle)
     Sys.iswindows() || error("T01 requires its qualified local Windows profile")
     C.require(C.pathkey(C.windows_path(monitor)) == C.pathkey(gate["monitor_directory"]),
         "T01 monitor differs from decision")
@@ -112,9 +159,15 @@ function workspace(gate, monitor)
         "NTFS-" * uppercase(string(serial[]; base=16, pad=8)) ==
         gate["production_volume_id"] && sid !== nothing && sid.captures[1] == gate["writer_sid"] &&
         lowercase(gethostname()) == lowercase(gate["host_id"]), "T01 host, volume or writer differs")
-    C.occupancy(gate)
     lock = joinpath(C.LEGACY, "production_active")
-    C.require(!ispath(lock) && !islink(lock), "The existing global slot is occupied")
+    if lock_mode === :idle
+        C.require(!ispath(lock) && !islink(lock), "The existing global slot is occupied")
+    else
+        C.require(lock_mode in (:acquired, :claimed), "Unknown slot state")
+        C.no_reparse(lock)
+        C.require(isdir(lock), "The existing global slot disappeared")
+    end
+    lock_mode === :claimed || C.occupancy(gate)
     return nothing
 end
 

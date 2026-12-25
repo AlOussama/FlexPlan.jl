@@ -31,12 +31,16 @@ public sealed class SeriesBPlusWallGuard : IDisposable
     public long? TreeEmptyMilliseconds { get; private set; }
     public long ObservedSleepMilliseconds { get; private set; }
     public long ElapsedMilliseconds { get { return Elapsed(InterruptTime()); } }
+    public ulong ArmedBootMilliseconds { get { return startWallBefore; } }
     public byte InitialAcStatus { get; private set; }
     public bool ExecutionRequestAcquired { get { return executionRequested; } }
     public int ExecutionRequestError { get; private set; }
     public bool PowerRequestsReleased { get; private set; }
+    public ulong? PeakJobCommitBytes { get; private set; }
 
-    public SeriesBPlusWallGuard(long deadlineMs, long reserveMs)
+    public SeriesBPlusWallGuard(long deadlineMs, long reserveMs) : this(deadlineMs, reserveMs, 0) { }
+
+    public SeriesBPlusWallGuard(long deadlineMs, long reserveMs, long jobMemoryBytes)
     {
         if (deadlineMs <= 0 || deadlineMs > 1800000 || reserveMs <= 0 || reserveMs >= deadlineMs)
             throw new ArgumentOutOfRangeException("reserveMs", "Require 0 < reserve < deadline <= 1800 seconds.");
@@ -49,6 +53,11 @@ public sealed class SeriesBPlusWallGuard : IDisposable
             Check(job != IntPtr.Zero, "CreateJobObject");
             var limits = new ExtendedLimitInformation();
             limits.BasicLimitInformation.LimitFlags = 0x2000; // KILL_ON_JOB_CLOSE, no breakaway
+            if (jobMemoryBytes < 0) throw new ArgumentOutOfRangeException("jobMemoryBytes");
+            if (jobMemoryBytes > 0) {
+                limits.BasicLimitInformation.LimitFlags |= 0x200; // JOB_MEMORY commit limit
+                limits.JobMemoryLimit = new UIntPtr((ulong)jobMemoryBytes);
+            }
             Check(SetInformationJobObject(job, 9, ref limits, (uint)Marshal.SizeOf(limits)),
                 "SetInformationJobObject");
             var reason = new ReasonContext { Flags = 1 };
@@ -105,6 +114,10 @@ public sealed class SeriesBPlusWallGuard : IDisposable
         }
         stopping.Set();
         watcher.Join();
+        var info = new ExtendedLimitInformation();
+        if (job != IntPtr.Zero && ReadExtendedJobInformation(job, 9, ref info,
+                (uint)Marshal.SizeOf(info), IntPtr.Zero))
+            PeakJobCommitBytes = info.PeakJobMemory.ToUInt64();
     }
 
     private void Watch()
@@ -226,6 +239,8 @@ public sealed class SeriesBPlusWallGuard : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr CreateJobObject(IntPtr attributes, string name);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool SetInformationJobObject(IntPtr job, int type, ref ExtendedLimitInformation data, uint length);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool QueryInformationJobObject(IntPtr job, int type, out BasicAccountingInformation data, uint length, IntPtr returnedLength);
+    [DllImport("kernel32.dll", EntryPoint = "QueryInformationJobObject", SetLastError = true)]
+    private static extern bool ReadExtendedJobInformation(IntPtr job, int type, ref ExtendedLimitInformation data, uint length, IntPtr returnedLength);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool TerminateJobObject(IntPtr job, uint exitCode);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(IntPtr handle);

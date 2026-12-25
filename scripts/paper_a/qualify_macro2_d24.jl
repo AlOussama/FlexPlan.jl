@@ -1,5 +1,7 @@
 # Technical 2A entry point. No optimize!, presolve, registration or attempt code.
 include("qualify_series_bplus_core.jl")
+include("T01TechnicalContract.jl")
+include("T01NativeEvidence.jl")
 import Libdl
 
 const MACRO2_TARGETS = Dict(
@@ -87,7 +89,13 @@ function verify_macro2_socwr(output)
     return length(expected)
 end
 
-function qualify_macro2_d24(id,config_path,case_path,out,settings_path)
+function qualify_t01_technical(manifest,digest,config,case_path,archive,out)
+    gate = T01TechnicalContract.verify_gate(manifest,digest,out,config,case_path,archive)
+    return qualify_macro2_d24("T01",config,case_path,out,archive;gate,manifest_sha256=digest)
+end
+
+function qualify_macro2_d24(id,config_path,case_path,out,settings_path;gate=nothing,manifest_sha256=nothing)
+    id=="T01" && isnothing(gate) && error("Current T01 qualification requires the test-only manifest")
     Sys.iswindows() || error("Macro 2 is bound to the local Windows evidence host")
     custody_parent = realpath(dirname(abspath(out)))
     macro2_custody_prefix(custody_parent)
@@ -98,8 +106,21 @@ function qualify_macro2_d24(id,config_path,case_path,out,settings_path)
     case_sha = pf=="DCP" ? BPLUS_CASE_SHA :
         "d6e00d50680ee2e03581123ec07ff47f139005e9e6897176c742891bc8df7dde"
     config = JSON.parsefile(config_path)
-    options = bplus_reference_options(settings_path,pf=="SOC-WR" ? "I" : "C",target.target;pf)
-    if target.route==:unscaled_edge
+    stages = NamedTuple[]
+    if !isnothing(gate)
+        id=="T01" && T01TechnicalContract.identity_matches(gate) || error("T01 manifest cannot select another route")
+        push!(stages,T01TechnicalContract.check_stage(gate,custody_parent,"build"))
+        reference = JSON.parsefile(settings_path)
+        settings = reference["native_settings"]
+        reference["backend"]=="gurobi" && reference["solver_version"]=="13.0.3" &&
+            reference["macro2_route"]=="unscaled_edge" && reference["integer"]===false &&
+            reference["profile_sha256"]==T01TechnicalContract.PROFILE_SHA &&
+            reference["objective_divisor"]==1 && settings["QCPDual"]==1 || error("Wrong T01 archived effective profile")
+        options = (;optimizer=JuMP.optimizer_with_attributes(Gurobi.Optimizer,settings...),objective_divisor=1.0)
+    else
+        options = bplus_reference_options(settings_path,pf=="SOC-WR" ? "I" : "C",target.target;pf)
+    end
+    if isnothing(gate) && target.route==:unscaled_edge
         reference = pf=="SOC-WR" ? options :
             bplus_reference_options(settings_path,"C","BASE")
         settings = NativeG3Solver.recorded_options(reference.optimizer)
@@ -113,6 +134,12 @@ function qualify_macro2_d24(id,config_path,case_path,out,settings_path)
         "optimizer_calls"=>0,"presolve_calls"=>0,"attempt_booking"=>false,
         "optimizer_wall_s"=>nothing,"optimizer_result_availability"=>"OPTIMIZE_NOT_CALLED")
     report["disk_free_before_bytes"] = diskstat(out).available
+    if !isnothing(gate)
+        report["technical_manifest_sha256"] = manifest_sha256
+        report["test_only"] = true
+        report["productive_admission"] = false
+        report["stage_resources"] = stages
+    end
     native_json(joinpath(out,"preflight.json"),report)
     try
         built = build_prepared_d24(case_path,case_sha,config["native_csv_dir"],
@@ -131,6 +158,11 @@ function qualify_macro2_d24(id,config_path,case_path,out,settings_path)
         report["anchor"] = verify_policy_rows(built,nothing,nothing)
         t1 = time_ns()
         probe_dir = joinpath(out,"native")
+        if !isnothing(gate)
+            built.profile==T01TechnicalContract.PROFILE_SHA && built.integer===false &&
+                built.source_hashes==JSON.parsefile(settings_path)["source_hashes"] || error("T01 original build identity differs")
+            push!(stages,T01TechnicalContract.check_stage(gate,out,"native_attach"))
+        end
         probe = probe_d24_native!(built,probe_dir;case_sha256=case_sha,optimizer=options.optimizer,
             objective_divisor=options.objective_divisor,retain_interval_map=true)
         report["native_wall_s"] = (time_ns()-t1)/1e9
@@ -141,14 +173,25 @@ function qualify_macro2_d24(id,config_path,case_path,out,settings_path)
                 error("SOC-WR native angle rows differ from BASE")
         end
         report["native_receipt_sha256"] = native_sha(joinpath(probe_dir,"native_probe_receipt.json"))
+        if !isnothing(gate)
+            push!(stages,T01TechnicalContract.check_stage(gate,out,"readback_export"))
+            report["original_native_map"] = verify_t01_native_evidence!(out,built,probe,settings_path)
+        end
         proof = SeriesBPlusResultEvidence.capture!(mkdir(joinpath(out,"no_result")),probe.model;
-            integer=false,attempt_id=id,route="MACRO2_2A_ATTACH_ONLY",
+            integer=false,attempt_id=isnothing(gate) ? id : nothing,route="MACRO2_2A_ATTACH_ONLY",
             objective_divisor=options.objective_divisor,identity=Dict(
                 "native_model_content_sha256"=>probe.receipt["native_model_content_sha256"],
-                "column_map_sha256"=>probe.receipt["column_map_sha256"]))
+                "column_map_sha256"=>probe.receipt["column_map_sha256"]),
+            native_c_coordinates=!isnothing(gate),t01_evidence=!isnothing(gate))
         availability = JSON.parsefile(proof)
         availability["termination_status"]=="OPTIMIZE_NOT_CALLED" && availability["native_result_count"]==0 ||
             error("Native model must not carry optimization results")
+        if !isnothing(gate)
+            report["original_point"] = RegisteredD24Evidence.t01_primal_export(JuMP.primal_status(probe.model),
+                ()->error("T01 attach-only mode must never export an empirical point"))
+            report["native_dual_certificate"] = (;value=nothing,reason="OPTIMIZE_NOT_CALLED")
+            push!(stages,T01TechnicalContract.check_stage(gate,out,"persistence"))
+        end
         report["no_result_receipt_sha256"] = native_sha(proof)
         binaries = filter(p->occursin(r"(?i)(gurobi\d+|mosek64_\d+_\d+)\.dll$",p),Libdl.dllist())
         report["loaded_binary_sha256"] = Dict(basename(p)=>native_sha(p) for p in binaries)
@@ -158,7 +201,8 @@ function qualify_macro2_d24(id,config_path,case_path,out,settings_path)
         report["julia_executable_sha256"] = native_sha(first(Base.julia_cmd().exec))
         report["project_sha256"] = native_sha(Base.active_project())
         report["manifest_sha256"] = native_sha(joinpath(dirname(Base.active_project()),"Manifest.toml"))
-        report["status"] = "TECHNICAL_READBACK_PENDING_INDEPENDENT_2B"
+        report["status"] = isnothing(gate) ? "TECHNICAL_READBACK_PENDING_INDEPENDENT_2B" :
+            "T01_ATTACH_ONLY_PENDING_INDEPENDENT_TECHNICAL_REVIEW"
     catch e
         report["status"] = "FAILED_PRESERVED"
         report["error"] = sprint(showerror,e)

@@ -85,7 +85,7 @@ function preflight()
             global_lock_observed_present=isdir(dirname(lock)) ? (ispath(lock) || islink(lock)) : nothing)
     end
     return (; mode="NO_SOLVE", schema="paper_a.research_admission.v2", status="HOLD",
-        reason="INDEPENDENT_APPROVAL_AND_AFFECTED_EXECUTION_FREEZE_REQUIRED",
+        reason="DOCUMENTED_SGOV_OWNER_APPROVAL_AND_AFFECTED_EXECUTION_FREEZE_REQUIRED",
         candidate_time_budget=proposal, local_observation=facts)
 end
 

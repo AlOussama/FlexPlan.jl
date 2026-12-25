@@ -1,0 +1,76 @@
+{
+  "schema": "paper_a.t01.resource_proposal.v1",
+  "authority": "PLANNING_ONLY",
+  "permission": false,
+  "unique_attempt_key": null,
+  "resource_account": null,
+  "case": {
+    "row_07A": 4,
+    "route_instance": "R0972",
+    "candidate": "P-Q70-D24-DCP-C-G0-A2-PSD-EXACT_PSD",
+    "scope": "PORTFOLIO_PRIMAL_RAW_ONLY_NO_NEW_ORIGINAL_L",
+    "max_attempts": 1
+  },
+  "observed": {
+    "utc": "2026-12-25T09:30:48.765Z",
+    "host_ram_bytes": 33528926208,
+    "available_ram_bytes": 13874511872,
+    "d_free_bytes": 38695047168,
+    "retained_stock_bytes": 10970681528,
+    "global_lock_observed_present": false,
+    "d02_total_guarded_seconds": 209.7901518,
+    "d02_root_peak_rss_bytes": 1642905600,
+    "d02_build_seconds": 62.5118751,
+    "d02_native_attach_seconds": 23.8309994,
+    "g0_infra_planning_ram_gib": [
+      2,
+      5
+    ]
+  },
+  "productive_proposal": {
+    "solver_limit_s": 1200,
+    "external_wall_ms": 1800000,
+    "pre_bound_ms": 240000,
+    "normal_tail_bound_ms": 180000,
+    "termination_reserve_ms": 180000,
+    "claim_setup_budget_ms": 30000,
+    "minimum_account_ms": 1830000,
+    "minimum_available_ram_bytes": 8589934592,
+    "process_tree_memory_budget_bytes": 6442450944,
+    "host_reserve_bytes": 2147483648,
+    "free_floor_bytes": 8589934592,
+    "additional_margin_bytes": 536870912,
+    "retained_stock_cap_bytes": 25769803776,
+    "stage_peak_budget_bytes": {
+      "pre": 268435456,
+      "native": 335544320,
+      "export": 738197504,
+      "persistence": 1207959552
+    }
+  },
+  "postterminal_proposal": {
+    "k03_increment_bytes": 268435456,
+    "archive_staging_bytes": 201326592,
+    "archive_bytes": 1677721600,
+    "k03_ms": 600000,
+    "archive_ms": 1800000,
+    "k03_backup_budget_ms": 2400000
+  },
+  "combined": {
+    "d_minimum_available_bytes": 10804527104,
+    "d_snapshot_headroom_bytes": 27890520064,
+    "cumulative_retained_and_staging_bytes": 12648403128,
+    "ram_snapshot_headroom_bytes": 5284577280,
+    "postterminal_time_is_separate": true
+  },
+  "required_before_individual_decision": [
+    "actual independent approval channel and scoped R26 execution freeze",
+    "real account balance and history, no-repeat 001 and exact unique attempt",
+    "fresh host RAM, disk, host/volume/rights, native entitlement, awake AC and single slot",
+    "authorized data scope and distinct failure-domain destination with adequate capacity and practical restore access"
+  ],
+  "required_before_dependent_use": [
+    "complete K03 original replay at the exact result index",
+    "full material evidence in independent failure domain, fresh byte/hash readback and recoverability"
+  ]
+}

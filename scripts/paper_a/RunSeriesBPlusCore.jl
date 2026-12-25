@@ -435,7 +435,11 @@ end
 
 function run_bplus_core(root,registration,digest,case_path,inputs,bridge,position; t02=false)
     started = time_ns()
+    # T01 technical qualification is dispatched before any production runner is loaded.
+    # In particular, a test manifest must never change this historical PSD dispatch.
     gate = t02 ? t02_registration(registration,digest,position) : bplus_registration(registration,digest,position)
+    get(gate,"mode",nothing)!="T01_ATTACH_UPDATE_READBACK_ONLY" &&
+        get(gate,"route",nothing)!="unscaled_edge" || error("T01 has no productive admission in the B+ runner")
     verify_bplus_execution_sources(gate;t02)
     frozen = t02 ? t02_frozen_readback(gate) : nothing
     invocation = bplus_t02_invocation(gate,position)
@@ -489,13 +493,14 @@ function run_bplus_core(root,registration,digest,case_path,inputs,bridge,positio
     mkdir(lock)
     t02_reserved=false
     optimizer_called=false
+    attempt=nothing
+    attempt_id=t02 ? gate["attempt_id"] : position
     try
         ledger=realpath(mkpath(joinpath(root,"BPLUS_CORE_ATTEMPTS")))
         legacy_ledger=realpath(joinpath(legacy_root,"BPLUS_CORE_ATTEMPTS"))
         dirname(ledger)==root && dirname(legacy_ledger)==legacy_root ||
             error("B+ ledger is outside its custody root")
         attempt = joinpath(ledger,t02 ? "T02" : position)
-        attempt_id = t02 ? gate["attempt_id"] : position
         if t02
             mkdir(attempt)
             t02_reserved=true
