@@ -1,0 +1,65 @@
+{
+  "schema": "paper_a.platform_preparation.v1",
+  "default_mode": "NO_SOLVE",
+  "local": {
+    "id": "LOCAL_REFERENCE",
+    "state": "ADMISSION_HOLD",
+    "julia": "1.11.5",
+    "solver": "Gurobi 13.0.3",
+    "wrapper": "Gurobi.jl 1.9.3",
+    "project": "Project.toml",
+    "lock": "Manifest-v1.11.toml",
+    "install_packages": false,
+    "import_solver_during_inspection": false
+  },
+  "cloud": {
+    "id": "CLOUD_G14",
+    "state": "PLANNING_ONLY",
+    "julia": "1.11.5",
+    "solver": "Gurobi 14.0.0",
+    "wrapper": "Gurobi.jl 1.10.0",
+    "resolved_lock": null,
+    "exact_image": null,
+    "image_candidate": "Ubuntu 24.04 LTS AMD64",
+    "region_candidate": "europe-west3",
+    "zone_candidate": "europe-west3-a",
+    "machine_candidate": "n2-highmem-16",
+    "vcpu": 16,
+    "ram_gib": 128,
+    "boot_balanced_gib": 80,
+    "data_balanced_gib": 500,
+    "pilot_ceiling_proposed_usd_net": 150,
+    "pilot_estimate_usd_before_tax": 111.29,
+    "vm_absolute_lifetime_max_h": 48,
+    "proposed_disk_retention_d": 14,
+    "proposed_archive_retention_d": 30,
+    "proposed_archive_max_gib": 100,
+    "proposed_egress_max_gib": 50,
+    "grant": false,
+    "precompile_calls_optimizer": true,
+    "auto_precompile": false,
+    "install_packages": false,
+    "import_solver_during_inspection": false,
+    "hosted_colab_production": false,
+    "filesystem": "ordinary persistent filesystem for atomic runtime evidence and the authoritative slot",
+    "archive": "authorized immutable Drive or GCS with complete byte and SHA-256 readback"
+  },
+  "refs": {
+    "INFRA01_HANDOFF.md": {
+      "github": "https://github.com/AlOussama/research-map/blob/8f72fa4d36cf15a771a5d989fb1d2b48fbd8c53d/PAPER_A_TPWRS_COLD_REVIEW_01/CONV_M1/POST_STAGE1_REVIEWS/MA3_SGOV_FINALIZATION_RETURN_20261223/MA3_R_SGOV_MATHEMATICAL_FIRST_20261223/REPRO01/INFRA01/INFRA01_HANDOFF.md",
+      "blob": "43e41f4199a6741113527088194db8abf5fee91d"
+    },
+    "EXECUTION_PLATFORM_MATRIX.csv": {
+      "github": "https://github.com/AlOussama/research-map/blob/8f72fa4d36cf15a771a5d989fb1d2b48fbd8c53d/PAPER_A_TPWRS_COLD_REVIEW_01/CONV_M1/POST_STAGE1_REVIEWS/MA3_SGOV_FINALIZATION_RETURN_20261223/MA3_R_SGOV_MATHEMATICAL_FIRST_20261223/REPRO01/INFRA01/EXECUTION_PLATFORM_MATRIX.csv",
+      "blob": "bb4c2b614a799f6a640d8fb0125fa70abc150bfb"
+    },
+    "RESOURCE_BUDGET_AND_COST.md": {
+      "github": "https://github.com/AlOussama/research-map/blob/8f72fa4d36cf15a771a5d989fb1d2b48fbd8c53d/PAPER_A_TPWRS_COLD_REVIEW_01/CONV_M1/POST_STAGE1_REVIEWS/MA3_SGOV_FINALIZATION_RETURN_20261223/MA3_R_SGOV_MATHEMATICAL_FIRST_20261223/REPRO01/INFRA01/RESOURCE_BUDGET_AND_COST.md",
+      "blob": "44c35d819245759e7c3f48b19da942a3f3d047d5"
+    },
+    "PLATFORM_SETUP_AND_CUSTODY_RUNBOOK.md": {
+      "github": "https://github.com/AlOussama/research-map/blob/8f72fa4d36cf15a771a5d989fb1d2b48fbd8c53d/PAPER_A_TPWRS_COLD_REVIEW_01/CONV_M1/POST_STAGE1_REVIEWS/MA3_SGOV_FINALIZATION_RETURN_20261223/MA3_R_SGOV_MATHEMATICAL_FIRST_20261223/REPRO01/INFRA01/PLATFORM_SETUP_AND_CUSTODY_RUNBOOK.md",
+      "blob": "2e33c63975dc60a9fbc493a64a36758ecfa2941d"
+    }
+  }
+}

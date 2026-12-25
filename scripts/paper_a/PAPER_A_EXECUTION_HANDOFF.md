@@ -1,0 +1,51 @@
+# Paper A execution handoff
+
+Start with the exact [Owner decision 56](https://github.com/AlOussama/research-map/blob/ef69279b9112cfac18efb086f5339f1442a1b93c/PAPER_A_TPWRS_COLD_REVIEW_01/CONV_M1/POST_STAGE1_REVIEWS/MA3_SGOV_FINALIZATION_RETURN_20261223/MA3_R_SGOV_MATHEMATICAL_FIRST_20261223/56_SGOV_OWNER_LOCAL_CHECKOUT_REPOSITORY_DATA_EXCHANGE_AND_M1_CLOSURE_20261225.md), the [M0 decision](https://github.com/AlOussama/research-map/blob/c180fb6755d4af4a280cc2aa66a1491efc662f4b/PAPER_A_TPWRS_COLD_REVIEW_01/CONV_M1/POST_STAGE1_REVIEWS/MA3_SGOV_FINALIZATION_RETURN_20261223/MA3_R_SGOV_MATHEMATICAL_FIRST_20261223/REPRO01/M0_SGOV_WORKFLOW_ADOPTION_AND_PARALLEL_DISPATCH.md) and [Research Execution Rules](RESEARCH_EXECUTION_RULES.md). Use M0 §3 for ORCH execution and REPRO §§2–4A for the shared interface. The prepared surface is `NO_SOLVE`. T01 requires a later individual S-GOV decision and the reviewed executable freeze. All local development uses the existing checkout.
+
+## Exact T01 scope
+
+07A/4 R0972, D24 on 23 February 2013, Q70, DCP-C, SERIES_V1, G0, A2, continuous full unscaled edge SOCP. The purpose is a G0-target optimized, original-qualified full portfolio. Conservative improvement over X007-U is secondary. Current inherited evidence is `#001-L = 84223566570.33`, `X007-U = 84657893199.05518`. The candidate result scope is `PORTFOLIO_PRIMAL_RAW_ONLY_NO_NEW_ORIGINAL_L`. Original dual and new Original-L are `BLOCKED`. See the exact [Q6 return](https://github.com/AlOussama/research-map/blob/233e64d90e005d251fdf8e0482dde447d1681d3d/PAPER_A_TPWRS_COLD_REVIEW_01/CONV_M1/FINALIZATION_RETURNS/M2A/T01_Q6_RECHECK_AND_LIVE_PREREQUISITE_CLOSURE.md) and [K03 return](https://github.com/AlOussama/research-map/blob/c3e9d451869d7200cda95a9f66742a2cfb9473b4/PAPER_A_TPWRS_COLD_REVIEW_01/CONV_M1/FINALIZATION_RETURNS/M2A/T01_DECISION_PREREQUISITES_K03_AND_LIVE.md).
+
+## Controlled local basis
+
+| Item | Exact identity |
+|---|---|
+| FlexPlan.jl base commit | `9339f5888487ce9508a7d1bc4fcdc5eb55a50e05` |
+| Tree | `2d7eeb346496af695773412c041337ba0a2d3bf3` |
+| Sealed K03 tracked binary diff SHA-256 | `59818284db9b78ee32e16cced81a834b2bbed20909b507712415a1ad1640f31b` |
+| Q6 seal SHA-256 | `93cea41049ad2a62f39299a53d60da35d22cd72c4e1afe144097ca341d37b541` |
+| Latest K03 seal SHA-256 | `525e641d21f49d36e7e2553415f3b214da47a34a6c24b3896ab6825c87175ade` |
+| K03 source manifest SHA-256, 89 entries | `f6e3e8ff34a09eae5b6a3ddcd53a861f561392653249e51fb3c396dc72148482` |
+| D02 technical manifest SHA-256 | `03979fb5c57ea3c5fbaa1572e6239927fac6baadbde8664a270527880ef19568` |
+| D02 prepared case SHA-256 | `89d9cab1a8005ba411edfa76ddd5149357caa9dc6ebe63d75001cd92f779c5d3` |
+| D02 original cost bridge SHA-256 | `ec344ecd4c191595b054f5d66474b82f8079069ee6fa2ef0c7e1223de436d8e5` |
+| D02 model profile SHA-256 | `51365907275f9506fab0e65715b7547da7450a58b5c8a36b05a8a34130c5f9f9` |
+| D02 native readback receipt SHA-256 | `2189e3b7d4c946bcc16cb51c84c10f2e2f1de49bebc265c78daf6dc903529ec0` |
+| Julia 1.11.5 Windows binary SHA-256 | `93b23a2e6b38fbd179c6ffa4bf80f0a820b3ee0a919ac253bba183f356a1364a` |
+| Project.toml SHA-256 | `30efd0627fd65a4ef11944e75b669bed0279c1b10ff72f802c66a0da86ceb25e` |
+| Manifest-v1.11.toml SHA-256 | `89e4a3323bd8991280d7cac72b9f5fa4941765934201a70fc301b1097d3caa83` |
+| Q6 Gurobi 13.0.3 DLL SHA-256 | `8cb168a8766f157f9c5cac11764ec35c6dd68cf7fd9d9b5f830d3b8d2f82a9fc` |
+
+Use the controlled D02 and K03 packages for the case JSON, inputs, cost bridge, converter provenance, native readback, original/native maps and full evidence. The D02 manifest binds the input hashes. The local sealed source also includes the tracked delta and its untracked entrypoints. A plain GitHub checkout at the base commit is insufficient. ORCH supplies authorized access to the controlled packages and the M1 source inventory. The actual converter revision and source-dataset access must be resolved from that custody before portable execution.
+
+## Shared Julia entrypoints
+
+| Operation | Preparation state |
+|---|---|
+| Bootstrap | `ResearchWorkflow.bootstrap(commit, tree, diff_sha, source_manifest, manifest_sha)` verifies the sealed local base and Julia lock. CLI command `bootstrap` takes these five arguments. |
+| Read-only preflight | `ResearchWorkflow.preflight()` and CLI `preflight` observe local facts, validate the candidate time equation and return `HOLD`. CLI `check-admission DECISION CASE INPUTS BRIDGE MONITOR` validates the proposed v2 decision and GitHub review. With genuinely independent review, it then checks workspace/volume, source inputs, prior #001 receipts and current resources. The command cannot claim a slot or enter optimization. |
+| Platform planning | CLI `platforms` returns the adopted [M2 planning profile and four exact source pins](research_platforms.json). |
+| Manifest and evidence | `artifact_ref`, `write_phase!` and `read_phase` use the shared T01 JSON, hashing and durable atomic writer. CLI `read-phase ATTEMPT PHASE PHASE_SHA` reads a pinned phase and verifies its current artifact references. |
+| Registered guarded execution | Current v1 path is `Measure-SeriesBPlusRun.ps1` → `run_registered_d24.jl` → `t01_entry` in `T01ProductionRun.jl`. The empty v2 custody namespaces are prepared. v2 claim, settlement and guard wiring require the independent channel, exact freeze and affected acceptance. |
+| Original replay | Existing `replay_registered_d24.jl` and the bound `k03_result_<Index>` output, scoped separately after terminal. |
+| Paper outputs | Consume accepted immutable results through the C1-PAPER claim-to-table/figure lineage. A new accepted T01 result and its manuscript lineage are pending. |
+
+`paper_a.research_run_manifest.v1` has four files in one attempt. Preflight contains identity, authorization, input/model, executable freeze and resource sections. Terminal contains the terminal section and exact preflight SHA-256. Acceptance and preservation each link the exact preflight and terminal SHA-256. Each phase has a separate artifact list with relative path, bytes, SHA-256, role, encoding and rights. Carry full fields and reasons as listed in REPRO §3. Apply custody and admission checks before the writer. Link existing Q6 and K03 payloads at full precision. The phase reader checks predecessor pins and the selected phase's artifact bytes. Read the other phases individually for their artifact readback. The writer is validated on isolated fixtures and awaits production wiring.
+
+## Approval, platforms and data exchange
+
+The candidate GitHub channel binds the exact decision SHA-256 in the approved PR review body `T01-RESEARCH-ADMISSION-V2 <sha256>`. It checks the current review state and exact reviewed PR head. The Owner named `AlOussama`. An authenticated producer login with that name fails the separation check. Operational use requires an actually independent producer-side read credential or an existing independently controlled Owner start channel. The GitHub decision record carries rights-cleared metadata only. Large or controlled input/output uses authorized Drive or GCS with full inventory and byte/hash readback. The live slot, ledgers, temporary files and outputs use the ordinary on-host filesystem.
+
+The local profile remains Windows, Julia 1.11.5 and Gurobi 13.0.3. The separate M2 candidate is GCE Frankfurt 128 GiB, Julia 1.11.5 and Gurobi 14.0.0 with Gurobi.jl 1.10.0. The proposed USD 150 pilot, exact image, lock resolution, resource rights and runtime qualification remain pending. The Gurobi.jl 1.10.0 precompile workload calls the optimizer. The bootstrap path here imports no solver and performs no Pkg install, instantiate or precompile. A future M3 bootstrap must also audit build/startup hooks and disable automatic precompile before any approved setup.
+
+Use the [Colab notebook draft](notebooks/Paper_A_Research.ipynb) on an authorized existing runtime. The notebook expects `PAPER_A_CHECKOUT`, `PAPER_A_JULIA`, `PAPER_A_SOURCE_MANIFEST`, `PAPER_A_WORKFLOW_SHA256`, `PAPER_A_COMMIT`, `PAPER_A_TREE` and `PAPER_A_TRACKED_DIFF_SHA256` from the exact controlled execution handoff. Its code invokes the same Julia CLI. Hosted Colab and the proposed GCE environment await selected-host qualification and its own exact pins. Keep local and remote execution under the same authoritative slot.
