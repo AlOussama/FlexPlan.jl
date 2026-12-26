@@ -171,6 +171,33 @@ function workspace(gate, monitor; lock_mode=:idle)
     return nothing
 end
 
+function check_effective_profile(g, read_regular=C.regular)
+    producer = g["producer"]
+    effective = C.json(C.file_ref(g["production_solver_settings"]["effective_settings_receipt"], read_regular))
+    archive = C.json(C.file_ref(producer["native_readback_contract"], read_regular))
+    archived_settings = get(archive, "native_settings", nothing)
+    settings = g["production_solver_settings"]
+    C.require(archived_settings isa AbstractDict, "T01 D02 native readback lacks its solver settings")
+    inherited_keys = setdiff(keys(archived_settings), ("TimeLimit",))
+    expected_keys = setdiff(keys(settings), ("effective_settings_receipt",))
+    C.require(C.object(effective, ("schema", "solver_library_sha256", "settings",
+            "inherited_settings", "BarQCPConvTol_api_default")) &&
+        effective["schema"] == "paper_a.t01.effective_profile.v1" &&
+        effective["solver_library_sha256"] == g["producer"]["solver_library_sha256"] &&
+        C.object(effective["settings"], expected_keys) &&
+        all(k->C.same(effective["settings"][k], settings[k]), expected_keys),
+        "T01 effective solver profile is incomplete or differs from the decision")
+    C.require(C.object(effective["inherited_settings"], inherited_keys) &&
+        all(k->haskey(settings,k) && C.same(effective["inherited_settings"][k], archived_settings[k]) &&
+            C.same(archived_settings[k], settings[k]), inherited_keys),
+        "T01 inherited settings are incomplete or differ from the D02 native readback")
+    C.require(settings["BarQCPConvTol_origin"] ==
+            "ACTUAL_VERSION_DEFAULT_VIA_STARTED_ENV_API_NO_LOCAL_PARAM_FILE" &&
+        C.same(effective["BarQCPConvTol_api_default"], settings["BarQCPConvTol"]),
+        "T01 QCP tolerance differs from its API-default provenance")
+    return effective
+end
+
 function read_only_preflight(decision, case, inputs, bridge, monitor)
     approved = check_approval(decision)
     gate = approved.gate
@@ -179,7 +206,7 @@ function read_only_preflight(decision, case, inputs, bridge, monitor)
         C.file_ref(gate[key], C.regular)
     end
     C.file_ref(gate["resources"]["backup_plan"], C.regular)
-    C.file_ref(gate["production_solver_settings"]["effective_settings_receipt"], C.regular)
+    check_effective_profile(gate)
     C.approved_source(gate, case, inputs, bridge)
     for (path, key) in (
         (joinpath(C.LEGACY, "registrations", C.POSITION, "registration.json"), "historical_001_registration_sha256"),

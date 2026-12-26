@@ -39,13 +39,17 @@ if isempty(ARGS)
     gate["production_volume_id"]="NTFS-FIXTURE"
     budget=gate["resources"]
     budget["stage_peak_budget_bytes"]=Dict("pre"=>100,"native"=>200,"export"=>300,"persistence"=>400)
-    profile=Dict(k=>1 for k in ("Method","NonConvex","Threads","QCPDual","BarConvTol","BarQCPConvTol",
-        "BarQCPConvTol_origin","FeasibilityTol","IntFeasTol","MIPGap","OptimalityTol","Seed"))
-    gate["production_solver_settings"]=merge(Dict{String,Any}(profile),Dict(
-        "effective_settings_receipt"=>bind("effective",Dict("schema"=>"paper_a.t01.effective_profile.v1",
-            "solver_library_sha256"=>repeat("a",64),"settings"=>profile))))
+    inherited=Dict(k=>1 for k in ("NonConvex","Threads","QCPDual","FeasibilityTol","IntFeasTol","MIPGap",
+        "OptimalityTol","Seed"))
+    profile=merge(Dict{String,Any}(inherited),Dict("Method"=>-1,"BarConvTol"=>1e-8,"BarQCPConvTol"=>1e-6,
+        "BarQCPConvTol_origin"=>"ACTUAL_VERSION_DEFAULT_VIA_STARTED_ENV_API_NO_LOCAL_PARAM_FILE",
+        "backend"=>"gurobi","solver_version"=>"13.0.3","TimeLimit"=>1200))
+    effective=Dict("schema"=>"paper_a.t01.effective_profile.v1","solver_library_sha256"=>repeat("a",64),
+        "settings"=>profile,"inherited_settings"=>inherited,"BarQCPConvTol_api_default"=>1e-6)
+    gate["production_solver_settings"]=merge(profile,Dict("effective_settings_receipt"=>bind("effective",effective)))
     gate["producer"]=Dict("solver_library_sha256"=>repeat("a",64),"source_manifest"=>bind("sources",
-        Dict("files"=>[Dict("path"=>"scripts/paper_a/"*n) for n in X.SOURCE_NAMES])))
+        Dict("files"=>[Dict("path"=>"scripts/paper_a/"*n) for n in X.SOURCE_NAMES])),
+        "native_readback_contract"=>bind("d02",Dict("native_settings"=>merge(inherited,Dict("TimeLimit"=>1800)))))
     freeze=Dict(k=>gate[k] for k in ("producer","candidate_id","route_instance","scope"))
     merge!(freeze,Dict("schema"=>"paper_a.t01.research_execution_freeze.v1",
         "status"=>"INDEPENDENT_ACTUAL_V2_FREEZE_ACCEPTED","independent_receipt_sha256"=>repeat("a",64)))
@@ -67,6 +71,21 @@ if isempty(ARGS)
     budget["backup_plan"]=bind("archive",archive)
     read_only(path)=files[path]
     @test X.evidence_bindings(gate,rows,read_only).claim_setup_budget_ms==30000
+    function check_profile(label, receipt)
+        settings=merge(profile,Dict("effective_settings_receipt"=>bind(label,receipt)))
+        return X.evidence_bindings(merge(gate,Dict("production_solver_settings"=>settings)),rows,read_only)
+    end
+    missing=copy(effective)
+    delete!(missing,"inherited_settings")
+    @test_throws ErrorException check_profile("missing-inherited",missing)
+    @test_throws ErrorException check_profile("wrong-inherited",
+        merge(effective,Dict("inherited_settings"=>merge(inherited,Dict("Threads"=>2)))))
+    @test_throws ErrorException check_profile("inherited-time-limit",
+        merge(effective,Dict("inherited_settings"=>merge(inherited,Dict("TimeLimit"=>1800)))))
+    @test_throws ErrorException check_profile("wrong-api-default",
+        merge(effective,Dict("BarQCPConvTol_api_default"=>1e-7)))
+    @test_throws ErrorException check_profile("wrong-signed-limit",
+        merge(effective,Dict("settings"=>merge(profile,Dict("TimeLimit"=>1800)))))
     @test_throws ErrorException X.evidence_bindings(gate,[rows...,"1/registrations/new"],read_only)
     @test_throws ErrorException X.evidence_bindings(merge(gate,Dict("available_account_ms"=>1800000)),rows,read_only)
     @test_throws ErrorException X.evidence_bindings(merge(gate,Dict("workspace_rights"=>bind("wrong-rights",

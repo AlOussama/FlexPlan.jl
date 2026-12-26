@@ -85,7 +85,7 @@ function evidence_bindings(g, rows, read_regular=C.regular)
     history = receipt("history")
     rights = receipt("workspace_rights")
     backup = receipt("backup_plan", g["resources"])
-    effective = receipt("effective_settings_receipt", g["production_solver_settings"])
+    effective = A.check_effective_profile(g, read_regular)
     p = g["producer"]
     C.require(C.object(freeze, ("schema","status","independent_receipt_sha256","producer",
         "candidate_id","route_instance","scope")) &&
@@ -122,12 +122,6 @@ function evidence_bindings(g, rows, read_regular=C.regular)
         backup["archive_bytes"] >= maximum(values(g["resources"]["stage_peak_budget_bytes"]))+
             Int128(backup["k03_increment_bytes"]),
         "T01 full separate K03/archive budget and recovery rights must be bound")
-    C.require(effective["schema"]=="paper_a.t01.effective_profile.v1" &&
-        effective["solver_library_sha256"]==p["solver_library_sha256"] &&
-        all(k->C.same(effective["settings"][k],g["production_solver_settings"][k]),
-            ("Method","NonConvex","Threads","QCPDual","BarConvTol","BarQCPConvTol","BarQCPConvTol_origin",
-                "FeasibilityTol","IntFeasTol","MIPGap","OptimalityTol","Seed")),
-        "T01 effective inherited profile evidence differs")
     manifest = receipt("source_manifest", p)
     names = Set(entry["path"] for entry in manifest["files"])
     C.require(all(n->"scripts/paper_a/"*n in names, SOURCE_NAMES), "Actual v2 entrypoints absent from source freeze")
