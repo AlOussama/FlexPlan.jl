@@ -19,7 +19,7 @@ Relative to the owner's Drive root (Meine Ablage / My Drive): `ResearchArchive/F
 Relative to My Drive, open `ResearchArchive/FlexPlan_UC_GSCR/NativeData/D_RESEARCHRESULTS_MACRO2_20261225/`. Use `README.md` for the archive scope and `NATIVE_DATA_INDEX.csv` for exact file locations and verification records.
 
 - **Drive mount verification complete for the eligible native scope.** At 21:11 UTC on 2026-12-25, the audit recorded 10,023 verified source states (6,443,350,691 logical bytes) and 2,660 distinct Drive targets (2,576,820,689 bytes), including existing coverage for held items and the two metadata files.
-- **Cloud synchronization was still in progress at handoff.** Complete provider-side readback remains pending.
+- **Cloud synchronization confirmed by the Drive client.** The refresh on 2026-12-26 at 14:31 UTC confirmed all 2,660 FlexPlan targets with zero pending. Independent server restore remains unverified.
 
 Use indexed entries within their recorded rights and reader scope. Active T01 custody and existing rights, path and runtime holds still apply.
 
