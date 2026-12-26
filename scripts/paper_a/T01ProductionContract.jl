@@ -11,6 +11,12 @@ const LEGACY = "E:/ResearchResults/FlexPlan_UC_GSCR/M2A_S3_S4_BPLUS_669D01D_2026
 const STOCK = (LEGACY, replace(LEGACY, "E:"=>"D:"),
     "E:/ResearchResults/FlexPlan_UC_GSCR/M2A_S3_S4_BPLUS_REDUCED_20261211",
     "D:/<CONTROLLED_LOCAL_CUSTODY_08>")
+const HISTORICAL_ROOT = joinpath(dirname(STOCK[end]), "T01_PRODUCTION")
+const FOLLOWUP_ROOT = "E:/ResearchResults/FlexPlan_UC_GSCR/T01_PRODUCTION"
+const FOLLOWUP_KEY = "T01-07A04-R0972-A000002"
+const HISTORICAL_WALL_MS = 1_800_000
+const FOLLOWUP_WALL_MS = 2_100_000
+const LEDGER_ROOTS = (STOCK[1:3]..., HISTORICAL_ROOT, FOLLOWUP_ROOT)
 const D02_SHA = "03979fb5c57ea3c5fbaa1572e6239927fac6baadbde8664a270527880ef19568"
 const IDENTITY_KEYS = ("candidate_id", "route_instance", "route", "scope",
     "source_case_sha256", "cost_bridge_sha256", "model_profile_sha256", "archived_native_mps_sha256")
@@ -106,12 +112,12 @@ function valid_time(doc, current; remaining_ms=0)
     return nothing
 end
 
-function time_budget(r, elapsed=0)
+function time_budget(r, elapsed=0; wall_cap_ms=HISTORICAL_WALL_MS)
     w,p,t,emergency,n = (r["external_wall_ms"],r["pre_bound_ms"],r["normal_tail_bound_ms"],
         r["termination_reserve_ms"],r["solver_limit_s"])
-    require(all(integer,(w,p,t,emergency,n,elapsed)) && 0<emergency<w<=1_800_000 &&
-        0<p<=w && 0<t<=w && 0<n<=1200 && p+1000n+t<=w-emergency &&
-        0<=elapsed<=p && elapsed+1000n+t<=w-emergency, "T01 signed whole-job/entry budget failed")
+    require(all(integer,(w,p,t,emergency,n,elapsed)) && 0<emergency<w<=wall_cap_ms &&
+        0<p<=w && 0<t<=w && 0<n<=1200 && Int128(p)+Int128(1000)*n+t<=Int128(w)-emergency &&
+        0<=elapsed<=p && Int128(elapsed)+Int128(1000)*n+t<=Int128(w)-emergency, "T01 signed whole-job/entry budget failed")
 end
 
 function windows_path(path)
@@ -136,7 +142,9 @@ end
 
 function check_paths(g, designated)
     root = windows_path(g["production_root"])
-    require(startswith(pathkey(root),"D:/") && pathkey(root)==pathkey(windows_path(designated)),
+    require((startswith(pathkey(root),"D:/") ||
+        (g["attempt_id"]==FOLLOWUP_KEY && pathkey(root)==pathkey(FOLLOWUP_ROOT))) &&
+        pathkey(root)==pathkey(windows_path(designated)),
         "T01 designated production root differs")
     attempt = joinpath(root,"BPLUS_CORE_ATTEMPTS",g["attempt_id"])
     require(pathkey(windows_path(g["attempt_directory"]))==pathkey(attempt) &&
@@ -156,7 +164,8 @@ function k03_target(attempt, output, result_index, custody_root)
     require(integer(result_index) && result_index>0,"T01 K03 requires a positive result index")
     windows_path(attempt); windows_path(custody_root); windows_path(output)
     key=basename(attempt)
-    require(occursin(POSITIVE_ID,key) && startswith(pathkey(custody_root),"D:/") &&
+    require(occursin(POSITIVE_ID,key) && (startswith(pathkey(custody_root),"D:/") ||
+        (key==FOLLOWUP_KEY && pathkey(custody_root)==pathkey(FOLLOWUP_ROOT))) &&
         pathkey(attempt)==pathkey(joinpath(custody_root,"BPLUS_CORE_ATTEMPTS",key)),
         "T01 K03 attempt must match the bound production custody")
     expected=joinpath(attempt,"k03_result_$result_index")
@@ -291,7 +300,9 @@ using Base64: base64decode
 function current_resources(g,stage; active_bytes=0, minimum_ram=nothing)
     r=g["resources"]
     peak=r["stage_peak_budget_bytes"][stage]
-    retained=sum(filesize(joinpath(dir,n)) for root in (STOCK...,g["production_root"])
+    roots = pathkey(g["production_root"])==pathkey(FOLLOWUP_ROOT) ?
+        (STOCK...,HISTORICAL_ROOT,g["production_root"]) : (STOCK...,g["production_root"])
+    retained=sum(filesize(joinpath(dir,n)) for root in roots
         for (dir,_,files) in walkdir(root;follow_symlinks=false) for n in files;init=Int128(0))
     free=diskstat(g["production_root"]).available
     ram=Sys.free_memory()
@@ -359,10 +370,11 @@ end
 function occupancy(g)
     attempt=g["attempt_directory"]
     id=g["attempt_id"]
-    for root in (STOCK[1:3]...,g["production_root"]), folder in ("registrations","BPLUS_CORE_ATTEMPTS")
+    roots=unique(pathkey, (LEDGER_ROOTS...,g["production_root"]))
+    for root in roots, folder in ("registrations","BPLUS_CORE_ATTEMPTS")
         # A registered record is bound in the gate; any existing claim/output consumes the key.
         path=joinpath(root,folder,id)
-        if folder=="BPLUS_CORE_ATTEMPTS" || root!=g["production_root"]
+        if folder=="BPLUS_CORE_ATTEMPTS" || pathkey(root)!=pathkey(g["production_root"])
             require(!ispath(path) && !islink(path),"T01 prior attempt/claim collision")
         end
     end

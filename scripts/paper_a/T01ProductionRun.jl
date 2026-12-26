@@ -188,7 +188,8 @@ function t01_run(checked,gate_path,case,inputs,bridge,session,guard; research=fa
         end
         if research
             T01ResearchExecution.optimizer_boundary(execute_native,recheck,
-                ()->t01_runtime_profile(model,checked.effective,sj),r,directory,identity,elapsed)
+                ()->t01_runtime_profile(model,checked.effective,sj),r,directory,identity,elapsed;
+                wall_cap_ms=T01ResearchExecution.A.wall_cap_ms(g))
         else
             recheck()
             t01_runtime_profile(model,checked.effective,sj)

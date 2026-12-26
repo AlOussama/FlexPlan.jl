@@ -1,5 +1,6 @@
 using Test
-ARGS in (String[], ["approval-only"]) || error("Expected no arguments or approval-only")
+ARGS in (String[], ["approval-only"], ["local-followup"]) ||
+    error("Expected no arguments, approval-only or local-followup")
 
 include("../scripts/paper_a/ResearchWorkflow.jl")
 using .ResearchWorkflow: artifact_ref, phase_file, preflight, read_phase, write_phase!
@@ -96,6 +97,51 @@ function individual_fixture()
 end
 
 encode(x) = Vector{UInt8}(codeunits(Contract.JSON.json(x)))
+
+if ARGS == ["local-followup"]
+    @testset "A000002 E custody and prospective wall ceiling" begin
+        gate = individual_fixture()
+        delete!(gate, "approval_pr")
+        gate["decision_file"] = raw"D:\ISOLATED_T01_FIXTURE\decision.json"
+        gate["available_account_ms"] = 2_130_000
+        function target!(decision, root, key)
+            decision["production_root"] = root
+            decision["attempt_id"] = key
+            decision["attempt_directory"] = joinpath(root, "BPLUS_CORE_ATTEMPTS", key)
+            decision["monitor_directory"] = joinpath(decision["attempt_directory"], "monitor")
+            return decision
+        end
+        target!(gate, Contract.FOLLOWUP_ROOT, Contract.FOLLOWUP_KEY)
+        merge!(gate["resources"], Dict("external_wall_ms"=>2_100_000, "pre_bound_ms"=>420_000,
+            "normal_tail_bound_ms"=>300_000))
+        parse_gate(g) = Admission.document(encode(g), Contract.timekey("2026-12-24T22:00:00Z"))
+        @test parse_gate(gate)["production_root"] == Contract.FOLLOWUP_ROOT
+        @test_throws ErrorException parse_gate(target!(deepcopy(gate), Admission.ROOT, Contract.FOLLOWUP_KEY))
+        @test_throws ErrorException parse_gate(target!(deepcopy(gate), Contract.FOLLOWUP_ROOT*"X", Contract.FOLLOWUP_KEY))
+        @test_throws ErrorException parse_gate(target!(deepcopy(gate), Admission.ROOT, "T01-07A04-R0972-A000003"))
+        @test_throws ErrorException parse_gate(merge(gate, Dict("monitor_directory"=>joinpath(Admission.ROOT, "monitor"))))
+        budget = gate["resources"]
+        @test Contract.time_budget(budget, 420_000; wall_cap_ms=Admission.wall_cap_ms(gate))
+        @test_throws ErrorException Contract.time_budget(budget)
+        @test_throws ErrorException Contract.time_budget(budget, 420_001; wall_cap_ms=Admission.wall_cap_ms(gate))
+        @test_throws ErrorException parse_gate(merge(gate, Dict("resources"=>merge(budget, Dict("external_wall_ms"=>2_100_001)))))
+        @test_throws ErrorException parse_gate(merge(gate, Dict("resources"=>merge(budget, Dict("pre_bound_ms"=>420_001)))))
+        @test_throws ErrorException parse_gate(merge(gate, Dict("resources"=>merge(budget, Dict("solver_limit_s"=>1199)))))
+        @test_throws ErrorException parse_gate(merge(gate, Dict("available_account_ms"=>2_099_999)))
+        d = gate["attempt_directory"]
+        out = joinpath(d, "k03_result_1")
+        @test Contract.k03_target(d,out,1,Contract.FOLLOWUP_ROOT) == out
+        @test_throws ErrorException Contract.k03_target(d,joinpath(d,"k03_result_2"),1,Contract.FOLLOWUP_ROOT)
+        alt = target!(deepcopy(gate), Contract.FOLLOWUP_ROOT, "T01-07A04-R0972-A000003")
+        d = alt["attempt_directory"]
+        @test_throws ErrorException Contract.k03_target(d,joinpath(d,"k03_result_1"),1,Contract.FOLLOWUP_ROOT)
+        old = individual_fixture()
+        d = old["attempt_directory"]
+        @test Contract.k03_target(d,joinpath(d,"k03_result_1"),1,Admission.ROOT) == joinpath(d,"k03_result_1")
+        @test Contract.LEDGER_ROOTS[4:5] == (Admission.ROOT, Contract.FOLLOWUP_ROOT)
+    end
+    exit()
+end
 
 if isempty(ARGS)
 @testset "M1 historical individual decision and review binding" begin

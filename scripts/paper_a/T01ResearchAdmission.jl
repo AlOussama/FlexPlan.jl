@@ -10,7 +10,9 @@ const APPROVAL_ACTIONS = ("sgov_decision", "owner_consent")
 const DECISION_REPO = "AlOussama/research-map"
 const OWNER_APPROVER = "AlOussama"
 const WHOAMI = raw"C:\Windows\System32\whoami.exe"
-const ROOT = joinpath(dirname(C.STOCK[end]), "T01_PRODUCTION")
+const ROOT = C.HISTORICAL_ROOT
+research_root(gate) = gate["attempt_id"]==C.FOLLOWUP_KEY ? C.FOLLOWUP_ROOT : ROOT
+wall_cap_ms(gate) = gate["attempt_id"]==C.FOLLOWUP_KEY ? C.FOLLOWUP_WALL_MS : C.HISTORICAL_WALL_MS
 const OMIT_V1 = ("schema", "status", "custody_proposal_sha256", "evidence")
 
 function document(gate_bytes, now; remaining_ms=nothing, historical=false)
@@ -23,7 +25,15 @@ function document(gate_bytes, now; remaining_ms=nothing, historical=false)
         "k03_backup_budget_ms", "no_repeat_001")
     C.require(C.object(gate, (common..., additions...)), "Unexpected or missing research-admission fields")
     for key in common
-        C.check_schema(gate[key], legacy["properties"][key], legacy["\$defs"], key)
+        rule = legacy["properties"][key]
+        if key == "resources" && !historical && gate["attempt_id"]==C.FOLLOWUP_KEY
+            # Keep the frozen v1 schema and its ceiling for all other decisions.
+            properties = copy(rule["properties"])
+            properties["external_wall_ms"] = merge(properties["external_wall_ms"],
+                Dict("maximum"=>wall_cap_ms(gate)))
+            rule = merge(rule, Dict("properties"=>properties))
+        end
+        C.check_schema(gate[key], rule, legacy["\$defs"], key)
     end
     C.require(gate["schema"] == SCHEMA && gate["status"] == "AUTHORIZED" &&
         gate["no_repeat_001"] === true && occursin(C.POSITIVE_ID, gate["attempt_id"]),
@@ -47,9 +57,9 @@ function document(gate_bytes, now; remaining_ms=nothing, historical=false)
         "Expected an exact Windows writer SID")
     resources = gate["resources"]
     C.valid_time(gate, now; remaining_ms=something(remaining_ms, resources["external_wall_ms"]))
-    C.time_budget(resources)
+    C.time_budget(resources; wall_cap_ms=historical ? C.HISTORICAL_WALL_MS : wall_cap_ms(gate))
     C.invocation(gate)
-    C.check_paths(gate, ROOT)
+    C.check_paths(gate, historical ? ROOT : research_root(gate))
     C.require(gate["available_account_ms"] >= resources["external_wall_ms"] &&
         resources["resource_account"] == gate["resource_account"] &&
         resources["solver_limit_s"] == gate["production_solver_settings"]["TimeLimit"] &&
@@ -143,7 +153,8 @@ function workspace(gate, monitor; lock_mode=:idle)
     Sys.iswindows() || error("T01 requires its qualified local Windows profile")
     C.require(C.pathkey(C.windows_path(monitor)) == C.pathkey(gate["monitor_directory"]),
         "T01 monitor differs from decision")
-    for path in (ROOT, joinpath(ROOT, "BPLUS_CORE_ATTEMPTS"), joinpath(ROOT, "registrations"), C.LEGACY)
+    root = research_root(gate)
+    for path in (root, joinpath(root, "BPLUS_CORE_ATTEMPTS"), joinpath(root, "registrations"), C.LEGACY)
         C.no_reparse(path)
         C.require(isdir(path), "T01 existing workspace directory required")
     end
@@ -151,7 +162,7 @@ function workspace(gate, monitor; lock_mode=:idle)
     sid = match(r"\"(S-1-[0-9]+(?:-[0-9]+)+)\"$", writer)
     serial = Ref{UInt32}()
     filesystem = zeros(UInt16, 16)
-    drive = transcode(UInt16, "D:\\\0")
+    drive = transcode(UInt16, uppercase(root[1:2])*"\\\0")
     ok = ccall((:GetVolumeInformationW, "kernel32"), stdcall, Int32,
         (Ptr{UInt16}, Ptr{UInt16}, UInt32, Ref{UInt32}, Ptr{UInt32}, Ptr{UInt32}, Ptr{UInt16}, UInt32),
         drive, C_NULL, 0, serial, C_NULL, C_NULL, filesystem, length(filesystem))

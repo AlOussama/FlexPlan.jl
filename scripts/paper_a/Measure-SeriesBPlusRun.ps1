@@ -168,9 +168,11 @@ function Assert-T01MonitorPreflight($Gate, [string]$Output, [string]$Evidence, [
 
 $guarded = $PSBoundParameters.ContainsKey('WallLimitMilliseconds') -or
     $PSBoundParameters.ContainsKey('TerminationReserveMilliseconds')
+$wallCapMs = if ($T01Production -and $JuliaArguments.Length -eq 10 -and
+    $JuliaArguments[4] -ceq '--t01-v2-production') { 2100000 } else { 1800000 }
 if ($guarded -and !($TerminationReserveMilliseconds -gt 0 -and
-    $TerminationReserveMilliseconds -lt $WallLimitMilliseconds -and $WallLimitMilliseconds -le 1800000)) {
-    throw 'Require 0 < termination reserve < wall limit <= 1800000 ms'
+    $TerminationReserveMilliseconds -lt $WallLimitMilliseconds -and $WallLimitMilliseconds -le $wallCapMs)) {
+    throw 'Wall limit or termination reserve exceeds the monitor mode ceiling'
 }
 
 if (!$T01Production -and ($JuliaArguments | Where-Object { $_ -cin @('--t01-production','--t01-check','--t01-claim',
@@ -179,6 +181,7 @@ if (!$T01Production -and ($JuliaArguments | Where-Object { $_ -cin @('--t01-prod
 }
 $t01 = $null
 $t01Research = $false
+$t01Followup = $false
 if ($T01Production) {
     $runner = Join-Path $PSScriptRoot 'run_registered_d24.jl'
     $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -201,6 +204,10 @@ if ($T01Production) {
         $preflight.resources.external_wall_ms -ne $WallLimitMilliseconds -or
         $preflight.resources.termination_reserve_ms -ne $TerminationReserveMilliseconds) {
         throw 'T01 monitor wall or custody differs from the signed authorization'
+    }
+    $t01Followup = $t01Research -and $preflight.attempt_id -ceq 'T01-07A04-R0972-A000002'
+    if ($WallLimitMilliseconds -gt 1800000 -and !$t01Followup) {
+        throw 'Extended wall limit requires the signed T01 A000002 decision'
     }
     $guardSource = Join-Path $PSScriptRoot 'SeriesBPlusWallGuard.cs'
     $guardSourceSha = (Get-FileHash -LiteralPath $guardSource).Hash.ToLowerInvariant()
@@ -325,7 +332,7 @@ try {
         }
         if ($T01Production) {
             $guard = [SeriesBPlusWallGuard]::new($WallLimitMilliseconds,$TerminationReserveMilliseconds,
-                [long]$t01.resources.process_tree_memory_budget_bytes)
+                [long]$t01.resources.process_tree_memory_budget_bytes,$t01Followup)
             if ($t01Research -and ($t01.claimed_boot_ms -le 0 -or
                 ($guard.ArmedBootMilliseconds - $t01.claimed_boot_ms) -lt 0 -or
                 ($guard.ArmedBootMilliseconds - $t01.claimed_boot_ms) -gt $t01.claim_setup_budget_ms)) {

@@ -51,20 +51,19 @@ function settled_account(attempt, entry, claim, claim_sha)
 end
 
 function ledger_rows(gate; claimed=false)
-    roots = (C.STOCK[1:3]..., A.ROOT)
     entries = String[]
-    for (index,root) in enumerate(roots), name in ("registrations", "BPLUS_CORE_ATTEMPTS")
+    for (index,root) in enumerate(C.LEDGER_ROOTS), name in ("registrations", "BPLUS_CORE_ATTEMPTS")
         directory = joinpath(root,name)
-        if ispath(directory) || islink(directory)
+        if get(gate,"attempt_id",nothing)==C.FOLLOWUP_KEY || ispath(directory) || islink(directory)
             C.no_reparse(directory)
             C.require(isdir(directory), "T01 ledger namespace is not a directory")
             for entry in readdir(directory)
-                if claimed && index == length(roots) && name == "BPLUS_CORE_ATTEMPTS" &&
+                if claimed && C.pathkey(root)==C.pathkey(gate["production_root"]) && name == "BPLUS_CORE_ATTEMPTS" &&
                     entry == gate["attempt_id"]
                     continue
                 end
                 push!(entries, "$index/$name/$entry")
-                if index == length(roots) && name == "BPLUS_CORE_ATTEMPTS"
+                if root in (C.HISTORICAL_ROOT,C.FOLLOWUP_ROOT) && name == "BPLUS_CORE_ATTEMPTS"
                     attempt = joinpath(directory,entry)
                     claim_bytes = C.regular(joinpath(attempt,"t01_single_claim.json"))
                     claim = C.json(claim_bytes)
@@ -124,7 +123,9 @@ function evidence_bindings(g, rows, read_regular=C.regular)
         "T01 full separate K03/archive budget and recovery rights must be bound")
     manifest = receipt("source_manifest", p)
     names = Set(entry["path"] for entry in manifest["files"])
-    C.require(all(n->"scripts/paper_a/"*n in names, SOURCE_NAMES), "Actual v2 entrypoints absent from source freeze")
+    required = g["attempt_id"]==C.FOLLOWUP_KEY ?
+        (SOURCE_NAMES..., "Measure-SeriesBPlusRun.ps1", "SeriesBPlusWallGuard.cs") : SOURCE_NAMES
+    C.require(all(n->"scripts/paper_a/"*n in names, required), "Actual v2 entrypoints absent from source freeze")
     return (; effective, backup, claim_setup_budget_ms=history["claim_setup_budget_ms"])
 end
 
@@ -208,14 +209,15 @@ function claim(verify, lock, attempt, expected_sha, pid)
     return (; checked=result, preflight_sha256=manifest.sha256, claimed_boot_ms=binding["claimed_boot_ms"])
 end
 
-function optimizer_boundary(call, authorized, check_attachment, budget, directory, identity, elapsed)
+function optimizer_boundary(call, authorized, check_attachment, budget, directory, identity, elapsed;
+        wall_cap_ms=C.HISTORICAL_WALL_MS)
     authorized()
     check_attachment()
     enter=elapsed()
-    C.time_budget(budget, enter)
+    C.time_budget(budget, enter; wall_cap_ms)
     C.atomic_record(joinpath(directory,"optimizer_entry.json"), (;identity,elapsed_ms=enter,
         time_limit_s=budget["solver_limit_s"],wall_ms=budget["external_wall_ms"],clock="GetTickCount64"))
-    C.time_budget(budget, elapsed())
+    C.time_budget(budget, elapsed(); wall_cap_ms)
     return call()
 end
 

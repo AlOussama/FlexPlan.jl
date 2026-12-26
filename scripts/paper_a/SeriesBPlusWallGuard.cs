@@ -41,9 +41,15 @@ public sealed class SeriesBPlusWallGuard : IDisposable
     public SeriesBPlusWallGuard(long deadlineMs, long reserveMs) : this(deadlineMs, reserveMs, 0) { }
 
     public SeriesBPlusWallGuard(long deadlineMs, long reserveMs, long jobMemoryBytes)
+        : this(deadlineMs, reserveMs, jobMemoryBytes, false) { }
+
+    public SeriesBPlusWallGuard(long deadlineMs, long reserveMs, long jobMemoryBytes, bool signedT01Followup)
     {
-        if (deadlineMs <= 0 || deadlineMs > 1800000 || reserveMs <= 0 || reserveMs >= deadlineMs)
-            throw new ArgumentOutOfRangeException("reserveMs", "Require 0 < reserve < deadline <= 1800 seconds.");
+        long wallCapMs = signedT01Followup ? 2100000 : 1800000;
+        if (deadlineMs <= 0 || deadlineMs > wallCapMs || reserveMs <= 0 || reserveMs >= deadlineMs)
+            throw new ArgumentOutOfRangeException("reserveMs", "Wall deadline or termination reserve exceeds its scope.");
+        if (signedT01Followup && jobMemoryBytes <= 0)
+            throw new ArgumentOutOfRangeException("jobMemoryBytes", "T01 followup requires a job commit limit.");
         DeadlineMilliseconds = deadlineMs;
         ReserveMilliseconds = reserveMs;
         cutoffMilliseconds = deadlineMs - reserveMs;
